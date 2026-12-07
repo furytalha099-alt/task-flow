@@ -67,21 +67,32 @@ def db_session():
         Base.metadata.drop_all(bind=test_engine)
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limits():
+  if hasattr(main_module, "reset_rate_limits"):
+    main_module.reset_rate_limits()
+  yield
+  if hasattr(main_module, "reset_rate_limits"):
+    main_module.reset_rate_limits()
+
+
 @pytest.fixture(scope="function")
 def client(db_session, monkeypatch):
-    def _override_get_db():
-        try:
-            yield db_session
-        finally:
-            pass
+  def _override_get_db():
+    try:
+      yield db_session
+    finally:
+      pass
 
-    monkeypatch.setattr(main_module, "send_admin_email_alert", lambda *args, **kwargs: None)
-    monkeypatch.setattr(main_module, "manager", DummyConnectionManager())
+  monkeypatch.setattr(
+      main_module, "send_admin_email_alert", lambda *args, **kwargs: None
+  )
+  monkeypatch.setattr(main_module, "manager", DummyConnectionManager())
 
-    app.dependency_overrides[get_db] = _override_get_db
-    with TestClient(app) as test_client:
-        yield test_client
-    app.dependency_overrides.clear()
+  app.dependency_overrides[get_db] = _override_get_db
+  with TestClient(app) as test_client:
+    yield test_client
+  app.dependency_overrides.clear()
 
 
 def csrf_headers(client: TestClient) -> dict[str, str]:

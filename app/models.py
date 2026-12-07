@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from sqlalchemy import Boolean, DateTime, ForeignKey, ForeignKeyConstraint, Integer, JSON, String, Text, UniqueConstraint,CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
-
+from pgvector.sqlalchemy import Vector
 class UserRole(str, enum.Enum):
     admin = "admin"
     member = "member"
@@ -287,3 +287,33 @@ class Notification(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )   
+
+class TaskChunk(Base):
+    __tablename__ = "task_chunks"
+    __table_args__ = (
+        UniqueConstraint("company_id", "task_id", "chunk_index", name="uq_task_chunk_company_task_idx"),
+        ForeignKeyConstraint(
+            ["task_id", "company_id"],
+            ["tasks.id", "tasks.company_id"],
+            name="fk_task_chunk_task_same_company",
+            ondelete="CASCADE",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    company_id: Mapped[int] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    task_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    project_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    chunk_text: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    embedding: Mapped[list[float]] = mapped_column(Vector(768), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )    

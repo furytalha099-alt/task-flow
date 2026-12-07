@@ -3,7 +3,7 @@ import os
 from collections.abc import Generator
 from pathlib import Path
 from dotenv import load_dotenv
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine , text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -40,3 +40,7 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
+
+def ensure_pgvector_extension(db: Session) -> None:
+    db.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+    db.commit()

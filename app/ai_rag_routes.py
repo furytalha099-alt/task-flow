@@ -1,0 +1,123 @@
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from app.database import get_db
+from app.models import Task
+from app.services.langgraph_triage import TriageResult, run_triage_workflow
+from app.services.rag_qa import RAGAnswerResponse, answer_workspace_question
+from app.services.rag_retrieval import search_task_chunks, sync_task_chunks
+
+router = APIRouter(prefix="/ai", tags=["ai-rag"])
+
+
+class SemanticSearchRequest(BaseModel):
+    company_id: int = Field(gt=0)
+    query: str = Field(min_length=1, max_length=1000)
+    limit: int = Field(default=5, ge=1, le=20)
+    max_distance: float = Field(default=0.65, ge=0.0, le=2.0)
+
+
+class RAGQuestionRequest(BaseModel):
+    company_id: int = Field(gt=0)
+    question: str = Field(min_length=1, max_length=1500)
+    limit: int = Field(default=5, ge=1, le=20)
+    max_distance: float = Field(default=0.65, ge=0.0, le=2.0)
+
+
+class SyncTaskChunksRequest(BaseModel):
+    company_id: int = Field(gt=0)
+    task_id: int = Field(gt=0)
+
+
+@router.post("/rag/search")
+def rag_search(payload: SemanticSearchRequest, db: Session = Depends(get_db)) -> dict:
+    matches = search_task_chunks(
+        db=db,
+        company_id=payload.company_id,
+        query=payload.query,
+        limit=payload.limit,
+        max_distance=payload.max_distance,
+    )
+    return {
+        "company_id": payload.company_id,
+        "count": len(matches),
+        "results": matches,
+    }
+
+
+@router.post("/rag/ask", response_model=RAGAnswerResponse)
+def rag_ask(payload: RAGQuestionRequest, db: Session = Depends(get_db)) -> RAGAnswerResponse:
+    return answer_workspace_question(
+        db=db,
+        company_id=payload.company_id,
+        question=payload.question,
+        limit=payload.limit,
+        max_distance=payload.max_distance,
+    )
+
+
+@router.post("/rag/sync-task")
+def rag_sync_task(payload: SyncTaskChunksRequest, db: Session = Depends(get_db)) -> dict:
+    task = db.scalar(
+        select(Task).where(
+            Task.id == payload.task_id,
+            Task.company_id == payload.company_id,
+        )
+    )
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found for this company")
+
+    chunk_count = sync_task_chunks(db=db, company_id=payload.company_id, task=task)
+    return {
+        "company_id": payload.company_id,
+        "task_id": task.id,
+        "chunks_indexed": chunk_count,
+    }
+
+class TriageWorkflowRequest(BaseModel):
+    company_id: int = Field(gt=0)
+    goal: str = Field(min_length=1, max_length=1500)
+    actor_type: str = Field(default="company_admin", pattern="^(company_admin|user)$")
+    actor_user_id: int | None = Field(default=None, gt=0)
+    max_steps: int = Field(default=8, ge=1, le=20)
+    node_timeout_sec: float = Field(default=10.0, gt=0.5, le=60.0)
+
+
+@router.post("/triage", response_model=TriageResult)
+async def run_ai_triage(
+    payload: TriageWorkflowRequest,
+    db: Session = Depends(get_db),
+) -> TriageResult:
+    if payload.actor_type == "user" and payload.actor_user_id is None:
+        raise HTTPException(status_code=422, detail="actor_user_id is required when actor_type='user'.")
+
+    actor_obj: object
+    if payload.actor_type == "user":
+        actor_obj = db.scalar(
+            select(User).where(
+                User.id == payload.actor_user_id,
+                User.company_id == payload.company_id,
+                User.is_active.is_(True),
+            )
+        )
+        if actor_obj is None:
+            raise HTTPException(status_code=404, detail="Active user not found in this company.")
+    else:
+        actor_obj = {"role": "company_admin", "company_id": payload.company_id}
+
+    try:
+        return await run_triage_workflow(
+            db=db,
+            company_id=payload.company_id,
+            actor=actor_obj,
+            goal=payload.goal,
+            max_steps=payload.max_steps,
+            node_timeout_sec=payload.node_timeout_sec,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except TimeoutError:
+        raise HTTPException(status_code=504, detail="Triage workflow timed out.")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Triage workflow failed: {exc}")
