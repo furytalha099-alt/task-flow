@@ -49,6 +49,10 @@ async def enqueue_task_chunk_sync(company_id: int, task_id: int) -> None:
 
 class WorkerSettings:
     functions = [sync_task_embedding_job]
-    redis_settings = _get_redis_settings()
+    redis_settings = (
+        RedisSettings.from_dsn(os.getenv("REDIS_URL", "").strip())
+        if os.getenv("REDIS_URL", "").strip()
+        else RedisSettings()
+    )
     max_jobs = 10
     job_timeout = 60

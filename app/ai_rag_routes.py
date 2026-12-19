@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import Task
+from app.models import Task, User
 from app.services.langgraph_triage import TriageResult, run_triage_workflow
 from app.services.rag_qa import RAGAnswerResponse, answer_workspace_question
 from app.services.rag_retrieval import search_task_chunks, sync_task_chunks

@@ -112,7 +112,7 @@ def answer_workspace_question(
             ),
         )
         raw_json = response.text
-    except genai_errors.ServerError:
+    except genai_errors.APIError:
         raw_json = _generate_with_groq(prompt)
 
     parsed = RAGAnswerResponse.model_validate_json(raw_json)
