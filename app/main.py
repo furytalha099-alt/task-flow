@@ -1,5 +1,4 @@
 """TaskFlow secure multi-tenant API."""
-from app.ai_rag_routes import router as ai_rag_router
 from app.schemas import NotificationResponse
 from sqlalchemy import or_, select, text
 import smtplib
@@ -173,7 +172,6 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None if ENVIRONMENT == "production" else "/redoc",
 )
-app.include_router(ai_rag_router) 
 
 if ALLOWED_ORIGINS:
     app.add_middleware(
@@ -642,6 +640,9 @@ def require_company_admin(principal=Depends(get_principal)) -> tuple[dict, Compa
 def require_company_member(principal=Depends(get_principal)) -> tuple[dict, User | Company]:
     return principal
 
+from app.ai_rag_routes import router as ai_rag_router
+
+app.include_router(ai_rag_router)
 
 def commit_or_conflict(db: Session, message: str = "A record with these unique values already exists.") -> None:
     try:
