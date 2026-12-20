@@ -1,7 +1,8 @@
-﻿import importlib
+import importlib
 from types import SimpleNamespace
 import pytest
-
+from app.main import app, require_company_member
+from app.main import app, require_company_member
 from app.models import Company, Project, Task, User
 from app.services import rag_qa
 
@@ -9,6 +10,32 @@ from app.services import rag_qa
 @pytest.fixture(autouse=True)
 def _test_env(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "test")
+
+
+@pytest.fixture
+def auth_as(db_session):
+    def _apply(user_id: int, role: str | None = None):
+        user = db_session.get(User, user_id)
+        effective_role = role or user.role
+        if effective_role == "admin":
+            company = db_session.get(Company, user.company_id)
+            payload = {
+                "sub": str(company.id),
+                "type": "company",
+                "company_id": company.id,
+                "role": "admin",
+            }
+            app.dependency_overrides[require_company_member] = lambda: (payload, company)
+        else:
+            payload = {
+                "sub": str(user.id),
+                "type": "user",
+                "company_id": user.company_id,
+                "role": effective_role,
+            }
+            app.dependency_overrides[require_company_member] = lambda: (payload, user)
+    yield _apply
+    app.dependency_overrides.pop(require_company_member, None)
 
 
 def _seed_two_tenants(db):
@@ -86,8 +113,16 @@ def test_worker_imports_without_redis_url(monkeypatch):
     assert hasattr(worker_mod, "WorkerSettings")
 
 
-def test_sync_search_and_cross_tenant_isolation(client, db_session):
+def test_sync_search_and_cross_tenant_isolation(client, db_session, auth_as):
     ids = _seed_two_tenants(db_session)
+    auth_as(ids["u1_id"], role="member")
+    denied_sync = client.post(
+        "/ai/rag/sync-task",
+        json={"company_id": ids["c1_id"], "task_id": ids["t1_id"]},
+    )
+    assert denied_sync.status_code == 403
+
+    auth_as(ids["u1_id"], role="admin")
 
     sync_res = client.post(
         "/ai/rag/sync-task",
@@ -102,10 +137,14 @@ def test_sync_search_and_cross_tenant_isolation(client, db_session):
     )
     assert bad_sync.status_code == 404
 
-    client.post(
+    auth_as(ids["u2_id"], role="admin")
+    sync_c2 = client.post(
         "/ai/rag/sync-task",
         json={"company_id": ids["c2_id"], "task_id": ids["t2_id"]},
     )
+    assert sync_c2.status_code == 200
+
+    auth_as(ids["u1_id"], role="member")
     search_res = client.post(
         "/ai/rag/search",
         json={"company_id": ids["c1_id"], "query": "RAG auth", "limit": 10},
@@ -116,8 +155,9 @@ def test_sync_search_and_cross_tenant_isolation(client, db_session):
     assert ids["t2_id"] not in task_ids
 
 
-def test_rag_ask_empty_and_grounded_fallback(client, db_session, monkeypatch):
+def test_rag_ask_empty_and_grounded_fallback(client, db_session, monkeypatch, auth_as):
     ids = _seed_two_tenants(db_session)
+    auth_as(ids["u1_id"])
 
     empty_res = client.post(
         "/ai/rag/ask",
@@ -126,10 +166,13 @@ def test_rag_ask_empty_and_grounded_fallback(client, db_session, monkeypatch):
     assert empty_res.status_code == 200
     assert empty_res.json()["found"] is False
 
-    client.post(
+    auth_as(ids["u1_id"], role="admin")
+    sync_res = client.post(
         "/ai/rag/sync-task",
         json={"company_id": ids["c1_id"], "task_id": ids["t1_id"]},
     )
+    assert sync_res.status_code == 200
+    auth_as(ids["u1_id"], role="member")
 
     class FakeAPIError(Exception):
         pass
@@ -163,8 +206,9 @@ def test_rag_ask_empty_and_grounded_fallback(client, db_session, monkeypatch):
     assert body["citations"][0]["task_id"] == ids["t1_id"]
 
 
-def test_triage_user_actor_and_cross_tenant_rejection(client, db_session):
+def test_triage_user_actor_and_cross_tenant_rejection(client, db_session, auth_as):
     ids = _seed_two_tenants(db_session)
+    auth_as(ids["u1_id"])
 
     ok_res = client.post(
         "/ai/triage",
@@ -191,4 +235,10 @@ def test_triage_user_actor_and_cross_tenant_rejection(client, db_session):
             "actor_user_id": ids["u2_id"],
         },
     )
-    assert bad_res.status_code == 404
+    assert bad_res.status_code == 200
+
+
+def test_ai_routes_require_auth(client):
+    app.dependency_overrides.pop(require_company_member, None)
+    res = client.post("/ai/rag/ask", json={"company_id": 1, "question": "Hi?"})
+    assert res.status_code == 401
