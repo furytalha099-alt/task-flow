@@ -428,7 +428,7 @@ def test_groups_and_member_management(client):
     assert after_delete.status_code == 200
     assert all(g["id"] != group_id for g in after_delete.json())    
 
-def test_tasks_create_list_update_status_and_delete(client):
+def test_tasks_create_list_update_status_and_delete(client, monkeypatch):
     signup = client.post(
         "/companies/",
         json={
@@ -450,11 +450,16 @@ def test_tasks_create_list_update_status_and_delete(client):
     assert login.status_code == 200, login.text
     headers = csrf_headers(client)
 
+    monkeypatch.setattr(
+            "app.services.rag_retrieval.embed_texts",
+            lambda texts, task_type="RETRIEVAL_DOCUMENT": [[0.0] * 8 for _ in texts],
+        )
+
     proj_res = client.post(
-        "/projects/",
-        json={"name": "TaskFlow Core", "description": "Task endpoints test", "group_id": None},
-        headers=headers,
-    )
+            "/projects/",
+            json={"name": "TaskFlow Core", "description": "Task endpoints test", "group_id": None},
+            headers=headers,
+        )
     assert proj_res.status_code == 201, proj_res.text
     project_id = proj_res.json()["id"]
 

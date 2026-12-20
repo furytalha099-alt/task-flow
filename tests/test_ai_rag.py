@@ -1,8 +1,10 @@
 import importlib
 from types import SimpleNamespace
 import pytest
-from app.main import app, require_company_member
-from app.main import app, require_company_member
+from app.auth_deps import require_company_member
+from app.main import app
+from app.auth_deps import require_company_member
+from app.main import app
 from app.models import Company, Project, Task, User
 from app.services import rag_qa
 
