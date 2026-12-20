@@ -76,18 +76,28 @@ def make_retrieve_context_node(db: Session):
         actor_type = state["actor_type"]
         actor_user_id = state.get("actor_user_id")
 
+        stmt = select(Task).where(Task.company_id == company_id)
+
+        if actor_type == "user":
+            stmt = stmt.where(Task.assigned_to_id == actor_user_id)
+
+        tasks = db.scalars(
+            stmt.order_by(Task.id).limit(30)
+        ).all()
+
+        permitted_task_ids = None
+
+        if actor_type == "user":
+            permitted_task_ids = [task.id for task in tasks]
+
         chunks = search_task_chunks(
             db=db,
             company_id=company_id,
             query=state["goal"],
             limit=6,
             max_distance=0.70,
+            permitted_task_ids=permitted_task_ids,
         )
-
-        stmt = select(Task).where(Task.company_id == company_id)
-        if actor_type == "user":
-            stmt = stmt.where(Task.assigned_to_id == actor_user_id)
-        tasks = db.scalars(stmt.order_by(Task.id).limit(30)).all()
 
         task_rows = [
             {

@@ -3,7 +3,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import Task, User
+from app.main import require_company_member
+from app.models import Company, Task, User
 from app.services.langgraph_triage import TriageResult, run_triage_workflow
 from app.services.rag_qa import RAGAnswerResponse, answer_workspace_question
 from app.services.rag_retrieval import search_task_chunks, sync_task_chunks
@@ -31,46 +32,108 @@ class SyncTaskChunksRequest(BaseModel):
 
 
 @router.post("/rag/search")
-def rag_search(payload: SemanticSearchRequest, db: Session = Depends(get_db)) -> dict:
+def rag_search(
+    payload: SemanticSearchRequest,
+    principal=Depends(require_company_member),
+    db: Session = Depends(get_db),
+) -> dict:
+    _, actor = principal
+
+    company_id = actor.id if isinstance(actor, Company) else actor.company_id
+
+    permitted_task_ids = None
+
+    if isinstance(actor, User):
+        permitted_task_ids = db.scalars(
+            select(Task.id).where(
+                Task.company_id == company_id,
+                Task.assigned_to_id == actor.id,
+            )
+        ).all()
+
     matches = search_task_chunks(
         db=db,
-        company_id=payload.company_id,
+        company_id=company_id,
         query=payload.query,
         limit=payload.limit,
         max_distance=payload.max_distance,
+        permitted_task_ids=permitted_task_ids,
     )
+
     return {
-        "company_id": payload.company_id,
+        "company_id": company_id,
         "count": len(matches),
         "results": matches,
     }
 
 
 @router.post("/rag/ask", response_model=RAGAnswerResponse)
-def rag_ask(payload: RAGQuestionRequest, db: Session = Depends(get_db)) -> RAGAnswerResponse:
+def rag_ask(
+    payload: RAGQuestionRequest,
+    principal=Depends(require_company_member),
+    db: Session = Depends(get_db),
+) -> RAGAnswerResponse:
+    _, actor = principal
+
+    company_id = actor.id if isinstance(actor, Company) else actor.company_id
+
+    permitted_task_ids = None
+
+    if isinstance(actor, User):
+        permitted_task_ids = db.scalars(
+            select(Task.id).where(
+                Task.company_id == company_id,
+                Task.assigned_to_id == actor.id,
+            )
+        ).all()
+
     return answer_workspace_question(
         db=db,
-        company_id=payload.company_id,
+        company_id=company_id,
         question=payload.question,
         limit=payload.limit,
         max_distance=payload.max_distance,
+        permitted_task_ids=permitted_task_ids,
     )
 
 
 @router.post("/rag/sync-task")
-def rag_sync_task(payload: SyncTaskChunksRequest, db: Session = Depends(get_db)) -> dict:
+def rag_sync_task(
+    payload: SyncTaskChunksRequest,
+    principal=Depends(require_company_member),
+    db: Session = Depends(get_db),
+) -> dict:
+    _, actor = principal
+
+    if not isinstance(actor, Company):
+        raise HTTPException(
+            status_code=403,
+            detail="Only company admins can sync task chunks.",
+        )
+
+    company_id = actor.id
+
     task = db.scalar(
         select(Task).where(
             Task.id == payload.task_id,
-            Task.company_id == payload.company_id,
+            Task.company_id == company_id,
         )
     )
-    if task is None:
-        raise HTTPException(status_code=404, detail="Task not found for this company")
 
-    chunk_count = sync_task_chunks(db=db, company_id=payload.company_id, task=task)
+    if task is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found for this company.",
+        )
+
+    chunk_count = sync_task_chunks(
+        db=db,
+        company_id=company_id,
+        task=task,
+    )
+
     return {
-        "company_id": payload.company_id,
+        "company_id": company_id,
         "task_id": task.id,
         "chunks_indexed": chunk_count,
     }
@@ -87,29 +150,24 @@ class TriageWorkflowRequest(BaseModel):
 @router.post("/triage", response_model=TriageResult)
 async def run_ai_triage(
     payload: TriageWorkflowRequest,
+    principal=Depends(require_company_member),
     db: Session = Depends(get_db),
 ) -> TriageResult:
-    if payload.actor_type == "user" and payload.actor_user_id is None:
-        raise HTTPException(status_code=422, detail="actor_user_id is required when actor_type='user'.")
+    _, actor = principal
 
-    actor_obj: object
-    if payload.actor_type == "user":
-        actor_obj = db.scalar(
-            select(User).where(
-                User.id == payload.actor_user_id,
-                User.company_id == payload.company_id,
-                User.is_active.is_(True),
-            )
-        )
-        if actor_obj is None:
-            raise HTTPException(status_code=404, detail="Active user not found in this company.")
+    if isinstance(actor, Company):
+        company_id = actor.id
+        actor_obj = actor
+    elif isinstance(actor, User):
+        company_id = actor.company_id
+        actor_obj = actor
     else:
-        actor_obj = {"role": "company_admin", "company_id": payload.company_id}
+        raise HTTPException(status_code=403, detail="Invalid authenticated user.")
 
     try:
         return await run_triage_workflow(
             db=db,
-            company_id=payload.company_id,
+            company_id=company_id,
             actor=actor_obj,
             goal=payload.goal,
             max_steps=payload.max_steps,
@@ -119,5 +177,5 @@ async def run_ai_triage(
         raise HTTPException(status_code=403, detail=str(exc))
     except TimeoutError:
         raise HTTPException(status_code=504, detail="Triage workflow timed out.")
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Triage workflow failed: {exc}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Triage workflow failed.")

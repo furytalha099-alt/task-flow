@@ -119,18 +119,31 @@ def search_task_chunks(
     query: str,
     limit: int = 5,
     max_distance: float = 0.65,
+    permitted_task_ids: list[int] | None = None,
 ) -> list[dict]:
     cleaned_query = query.strip()
     if not cleaned_query:
         return []
 
     if os.getenv("ENVIRONMENT", "").lower() == "test":
+        test_stmt = select(TaskChunk).where(
+            TaskChunk.company_id == company_id
+        )
+
+        if permitted_task_ids is not None:
+            if not permitted_task_ids:
+                return []
+
+            test_stmt = test_stmt.where(
+                TaskChunk.task_id.in_(permitted_task_ids)
+            )
+
         chunks = db.scalars(
-            select(TaskChunk)
-            .where(TaskChunk.company_id == company_id)
+            test_stmt
             .order_by(TaskChunk.id.asc())
             .limit(limit)
         ).all()
+
         return [
             {
                 "chunk_id": chunk.id,
@@ -147,12 +160,19 @@ def search_task_chunks(
     query_vec = embed_texts([cleaned_query], task_type="RETRIEVAL_QUERY")[0]
     distance_expr = TaskChunk.embedding.cosine_distance(query_vec).label("distance")
 
-    stmt = (
-        select(TaskChunk, distance_expr)
-        .where(TaskChunk.company_id == company_id)
-        .order_by(distance_expr.asc())
-        .limit(limit)
+    stmt = select(TaskChunk, distance_expr).where(
+        TaskChunk.company_id == company_id
     )
+
+    if permitted_task_ids is not None:
+        if not permitted_task_ids:
+            return []
+
+        stmt = stmt.where(
+            TaskChunk.task_id.in_(permitted_task_ids)
+        )
+
+    stmt = stmt.order_by(distance_expr.asc()).limit(limit)
     rows = db.execute(stmt).all()
 
     results: list[dict] = []
@@ -169,4 +189,5 @@ def search_task_chunks(
                     "distance": round(dist_val, 4),
                 }
             )
+
     return results

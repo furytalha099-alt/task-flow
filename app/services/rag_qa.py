@@ -73,6 +73,7 @@ def answer_workspace_question(
     question: str,
     limit: int = 5,
     max_distance: float = 0.65,
+    permitted_task_ids: list[int] | None = None,
 ) -> RAGAnswerResponse:
     chunks = search_task_chunks(
         db=db,
@@ -80,6 +81,7 @@ def answer_workspace_question(
         query=question,
         limit=limit,
         max_distance=max_distance,
+        permitted_task_ids=permitted_task_ids,
     )
     if not chunks:
         return RAGAnswerResponse(found=False, answer=NO_RESULTS_MESSAGE, citations=[])
