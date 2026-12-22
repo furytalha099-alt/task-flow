@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import CommandCenter from './CommandCenter'
+import { AITab } from './AITab'
 import GroupsView from './GroupsView'
 import ProjectsView from './ProjectsView'
 import TasksView from './TasksView'
@@ -73,7 +74,8 @@ export default function Dashboard({
   apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000',
   onLogout,
 }: DashboardProps) {
-  const [activeTab, setActiveTab] = useState<'overview' | 'groups' | 'projects' | 'tasks' | 'settings' | 'users' | 'guide'>('overview')
+  const [activeTab, setActiveTab] = useState<'overview' | 'groups' | 'projects' | 'tasks' | 'ai' | 'settings' | 'users' | 'guide'>('overview')
+  const companyId = companyData?.id ?? companyData?.company_id
   
   // Shared Data States
   const [projects, setProjects] = useState<WorkspaceProject[]>([])
@@ -208,6 +210,7 @@ export default function Dashboard({
           <button onClick={() => setActiveTab('groups')} style={navBtnStyle(activeTab === 'groups')}>📁 Department Groups ({groups.length})</button>
           <button onClick={() => setActiveTab('projects')} style={navBtnStyle(activeTab === 'projects')}>⚡ Projects ({projects.length})</button>
           <button onClick={() => setActiveTab('tasks')} style={navBtnStyle(activeTab === 'tasks')}>📋 Task Operations ({tasks.length})</button>
+          <button onClick={() => setActiveTab('ai')} style={navBtnStyle(activeTab === 'ai')}>🤖 AI &amp; RAG</button>
           <button onClick={() => setActiveTab('users')} style={navBtnStyle(activeTab === 'users')}>👥 Personnel & Users ({users.length})</button>
           <button onClick={() => setActiveTab('settings')} style={navBtnStyle(activeTab === 'settings')}>⚙️ Tenant Settings</button>
           <button onClick={() => setActiveTab('guide')} style={navBtnStyle(activeTab === 'guide')}>📖 User Guide</button>
@@ -342,6 +345,7 @@ export default function Dashboard({
               {activeTab === 'groups' && <GroupsView groups={groups} projects={projects} tasks={tasks} users={users} userRole={userRole} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
               {activeTab === 'projects' && <ProjectsView projects={projects} groups={groups} tasks={tasks} userRole={userRole} currentUserId={currentUserId} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
 {activeTab === 'tasks' && <TasksView tasks={tasks} users={users} projects={projects} userRole={userRole} currentUserId={currentUserId} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
+              {activeTab === 'ai' && <AITab companyId={companyId} projectId={projects[0]?.id ?? null} />}
               {activeTab === 'users' && <UsersView users={users} userRole={userRole} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
               {activeTab === 'settings' && <TenantSettings companyData={companyData} />}
               {activeTab === 'guide' && <UserGuide />}
