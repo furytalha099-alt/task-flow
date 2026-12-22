@@ -7,178 +7,323 @@ interface AITabProps {
   projectId?: number | null;
 }
 
-function formatError(err: unknown): { message: string; isRateLimit: boolean } {
+function formatError(err: unknown): string {
   if (err instanceof ApiError) {
-    if (err.status === 401) return { message: "Session expired. Sign in again.", isRateLimit: false };
-    if (err.status === 403) return { message: "You do not have permission for this AI action.", isRateLimit: false };
-    if (err.status === 429) return { message: `Rate limited: ${err.detail}. Draft kept.`, isRateLimit: true };
-    return { message: err.detail, isRateLimit: false };
+    if (err.status === 401) return "Session expired. Sign in again.";
+    if (err.status === 403) return "You do not have permission for this AI action.";
+    if (err.status === 429) return `Rate limited: ${err.detail}. Draft kept.`;
+    return err.detail;
   }
-  return { message: err instanceof Error ? err.message : "Unexpected AI error.", isRateLimit: false };
+  return err instanceof Error ? err.message : "Unexpected AI error.";
 }
 
 export function AITab({ companyId, projectId = null }: AITabProps) {
-  const [question, setQuestion] = useState("");
-  const [ragResult, setRagResult] = useState<RAGAnswerResponse | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchHits, setSearchHits] = useState<SemanticSearchHit[]>([]);
-  const [triageTitle, setTriageTitle] = useState("");
-  const [triageResult, setTriageResult] = useState<TriageResult | null>(null);
+  const [query, setQuery] = useState("");
   const [syncTaskId, setSyncTaskId] = useState("");
+
+  const [ragResult, setRagResult] = useState<RAGAnswerResponse | null>(null);
+  const [searchHits, setSearchHits] = useState<SemanticSearchHit[]>([]);
+  const [triageResult, setTriageResult] = useState<TriageResult | null>(null);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
+
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function handleAsk(e: FormEvent) {
+  async function handleRun(e: FormEvent) {
     e.preventDefault();
-    if (!question.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await aiApi.askRag({
-        question: question.trim(),
-        company_id: companyId,
-        project_id: projectId,
-      });
-      setRagResult(res);
-    } catch (err) {
-      setError(formatError(err).message);
-    } finally {
-      setBusy(false);
-    }
-  }
+    const text = query.trim();
+    if (!text) return;
 
-  async function handleSearch(e: FormEvent) {
-    e.preventDefault();
-    if (!searchQuery.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await aiApi.searchRag({
-        query: searchQuery.trim(),
-        company_id: companyId,
-        project_id: projectId,
-        limit: 5,
-      });
-      setSearchHits(Array.isArray(res) ? res : res.results ?? []);
-    } catch (err) {
-      setError(formatError(err).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleTriage(e: FormEvent) {
-    e.preventDefault();
-    if (!triageTitle.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await aiApi.triage({
-        title: triageTitle.trim(),
-        project_id: projectId,
-      });
-      setTriageResult(res);
-    } catch (err) {
-      setError(formatError(err).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleSyncTask(e: FormEvent) {
-    e.preventDefault();
-    const taskId = Number(syncTaskId);
-    if (!companyId || !Number.isInteger(taskId) || taskId <= 0) {
-      setError("Enter a valid task ID (and ensure company context is loaded).");
-      return;
-    }
     setBusy(true);
     setError(null);
     setSyncStatus(null);
-    try {
-      const res = await aiApi.syncTaskChunks({ company_id: companyId, task_id: taskId });
-      const count = res.chunk_count ?? res.synced_chunks ?? 0;
-      setSyncStatus(`Synced ${count} chunk(s) for task #${taskId}.`);
-    } catch (err) {
-      setError(formatError(err).message);
-    } finally {
-      setBusy(false);
+    setTriageResult(null);
+
+    const parsedTaskId = Number(syncTaskId.trim());
+    const shouldSync =
+      Boolean(companyId) && Number.isInteger(parsedTaskId) && parsedTaskId > 0;
+
+    const askPromise = aiApi.askRag({
+      question: text,
+      company_id: companyId,
+      project_id: projectId,
+    });
+    const searchPromise = aiApi.searchRag({
+      query: text,
+      company_id: companyId,
+      project_id: projectId,
+      limit: 5,
+    });
+    const triagePromise = aiApi.triage({
+      title: text,
+      project_id: projectId,
+    });
+    const syncPromise = shouldSync
+      ? aiApi.syncTaskChunks({ company_id: companyId!, task_id: parsedTaskId })
+      : Promise.resolve(null);
+
+    const [askSettled, searchSettled, triageSettled, syncSettled] = await Promise.allSettled([
+      askPromise,
+      searchPromise,
+      triagePromise,
+      syncPromise,
+    ]);
+
+    const errors: string[] = [];
+
+    if (askSettled.status === "fulfilled") {
+      setRagResult(askSettled.value);
+    } else {
+      setRagResult(null);
+      errors.push(`Answer: ${formatError(askSettled.reason)}`);
     }
+
+    if (searchSettled.status === "fulfilled") {
+      const raw = searchSettled.value;
+      setSearchHits(Array.isArray(raw) ? raw : raw.results ?? []);
+    } else {
+      setSearchHits([]);
+      errors.push(`Search: ${formatError(searchSettled.reason)}`);
+    }
+
+    if (triageSettled.status === "fulfilled") {
+      setTriageResult(triageSettled.value);
+    } else {
+      errors.push(`Triage: ${formatError(triageSettled.reason)}`);
+    }
+
+    if (shouldSync && syncSettled.status === "fulfilled" && syncSettled.value) {
+      const count = syncSettled.value.chunk_count ?? syncSettled.value.synced_chunks ?? 0;
+      setSyncStatus(`Synced ${count} chunk(s) for task #${parsedTaskId}.`);
+    } else if (shouldSync && syncSettled.status === "rejected") {
+      errors.push(`Sync: ${formatError(syncSettled.reason)}`);
+    } else if (!shouldSync && syncTaskId.trim()) {
+      setSyncStatus("Skipped sync: enter a valid positive Task ID with company context.");
+    }
+
+    if (errors.length > 0) {
+      setError(errors.join(" | "));
+    }
+
+    setBusy(false);
   }
 
   return (
-    <section className="ai-tab">
-      {error && <div role="alert">{error}</div>}
-      {syncStatus && <div role="status">{syncStatus}</div>}
+    <section style={{ maxWidth: 860, margin: "0 auto", padding: "28px 24px", color: "#f1f5f9" }}>
+      {/* Header */}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
+        <h2 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>Gemini</h2>
+        <span
+          style={{
+            fontSize: 11,
+            fontWeight: 600,
+            padding: "3px 9px",
+            borderRadius: 999,
+            background: "rgba(56, 189, 248, 0.14)",
+            color: "#38bdf8",
+            border: "1px solid rgba(56, 189, 248, 0.3)",
+          }}
+        >
+          Unified Engine
+        </span>
+      </div>
 
-      <form onSubmit={handleAsk}>
-        <h3>Workspace RAG Q&amp;A</h3>
+      {/* Single Bar (Answer + Search + Triage + optional Task ID Sync) */}
+      <form
+        onSubmit={handleRun}
+        style={{
+          display: "flex",
+          gap: 10,
+          alignItems: "center",
+          background: "#0f172a",
+          border: "1px solid #1e293b",
+          borderRadius: 14,
+          padding: 12,
+          boxShadow: "0 10px 30px rgba(0,0,0,0.35)",
+        }}
+      >
         <input
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          placeholder="Ask about tasks, specs, or blockers..."
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Ask Gemini, search tasks, and triage in one shot..."
           disabled={busy}
+          style={{
+            flex: 1,
+            padding: "12px 14px",
+            borderRadius: 10,
+            border: "1px solid #334155",
+            background: "#020617",
+            color: "#f8fafc",
+            fontSize: 14,
+            outline: "none",
+          }}
         />
-        <button type="submit" disabled={busy}>Ask</button>
-      </form>
-      {ragResult && (
-        <div>
-          <p>{ragResult.answer}</p>
-          {ragResult.citations && ragResult.citations.length > 0 && (
-            <ul>
-              {ragResult.citations.map((c, i) => (
-                <li key={c.chunk_id ?? i}>
-                  Task #{c.task_id ?? "?"}: {c.chunk_text ?? ""}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-
-      <form onSubmit={handleSearch}>
-        <h3>Semantic Search</h3>
-        <input
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search indexed task chunks..."
-          disabled={busy}
-        />
-        <button type="submit" disabled={busy}>Search</button>
-      </form>
-      {searchHits.length > 0 && (
-        <ul>
-          {searchHits.map((hit) => (
-            <li key={hit.chunk_id}>
-              Task #{hit.task_id} (dist {hit.distance}): {hit.chunk_text}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <form onSubmit={handleTriage}>
-        <h3>Task Triage</h3>
-        <input
-          value={triageTitle}
-          onChange={(e) => setTriageTitle(e.target.value)}
-          placeholder="Task title to classify..."
-          disabled={busy}
-        />
-        <button type="submit" disabled={busy}>Triage</button>
-      </form>
-      {triageResult && <pre>{JSON.stringify(triageResult, null, 2)}</pre>}
-
-      <form onSubmit={handleSyncTask}>
-        <h3>Manual Chunk Sync</h3>
         <input
           value={syncTaskId}
           onChange={(e) => setSyncTaskId(e.target.value)}
-          placeholder="Task ID"
+          placeholder="Sync ID (opt)"
           disabled={busy}
+          title="Optional Task ID to re-sync chunks during this run"
+          style={{
+            width: 112,
+            padding: "12px 10px",
+            borderRadius: 10,
+            border: "1px solid #334155",
+            background: "#020617",
+            color: "#cbd5e1",
+            fontSize: 13,
+            outline: "none",
+          }}
         />
-        <button type="submit" disabled={busy}>Sync Task</button>
+        <button
+          type="submit"
+          disabled={busy || !query.trim()}
+          style={{
+            padding: "0 22px",
+            height: 44,
+            borderRadius: 10,
+            border: "none",
+            background: busy || !query.trim() ? "#334155" : "#2563eb",
+            color: "#fff",
+            fontSize: 14,
+            fontWeight: 600,
+            cursor: busy || !query.trim() ? "not-allowed" : "pointer",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {busy ? "Running..." : "Run"}
+        </button>
       </form>
+
+      {error && (
+        <div
+          role="alert"
+          style={{
+            marginTop: 14,
+            padding: "10px 14px",
+            borderRadius: 8,
+            background: "rgba(239, 68, 68, 0.12)",
+            border: "1px solid rgba(239, 68, 68, 0.35)",
+            color: "#fca5a5",
+            fontSize: 13,
+          }}
+        >
+          {error}
+        </div>
+      )}
+
+      {syncStatus && (
+        <div
+          role="status"
+          style={{
+            marginTop: 14,
+            padding: "10px 14px",
+            borderRadius: 8,
+            background: "rgba(34, 197, 94, 0.12)",
+            border: "1px solid rgba(34, 197, 94, 0.35)",
+            color: "#86efac",
+            fontSize: 13,
+          }}
+        >
+          {syncStatus}
+        </div>
+      )}
+
+      {/* Unified Output Stack */}
+      {(ragResult || triageResult || searchHits.length > 0) && (
+        <div style={{ marginTop: 20, display: "flex", flexDirection: "column", gap: 16 }}>
+          {ragResult && (
+            <div
+              style={{
+                background: "#0f172a",
+                border: "1px solid #1e293b",
+                borderRadius: 12,
+                padding: 18,
+              }}
+            >
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#38bdf8", textTransform: "uppercase", marginBottom: 8 }}>
+                1. Answer &amp; Citations
+              </div>
+              <p style={{ margin: 0, fontSize: 14, lineHeight: 1.65, color: "#e2e8f0", whiteSpace: "pre-wrap" }}>
+                {ragResult.answer}
+              </p>
+              {ragResult.citations && ragResult.citations.length > 0 && (
+                <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid #1e293b", display: "flex", flexDirection: "column", gap: 6 }}>
+                  {ragResult.citations.map((c, i) => (
+                    <div
+                      key={c.chunk_id ?? i}
+                      style={{
+                        padding: "8px 12px",
+                        borderRadius: 8,
+                        background: "#020617",
+                        border: "1px solid #1e293b",
+                        fontSize: 12,
+                        color: "#cbd5e1",
+                      }}
+                    >
+                      <strong style={{ color: "#38bdf8" }}>Task #{c.task_id ?? "?"}:</strong> {c.chunk_text ?? ""}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {triageResult && (
+            <div
+              style={{
+                background: "#0f172a",
+                border: "1px solid #1e293b",
+                borderRadius: 12,
+                padding: 16,
+              }}
+            >
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#38bdf8", textTransform: "uppercase", marginBottom: 8 }}>
+                2. Triage Classification
+              </div>
+              <pre style={{ margin: 0, fontSize: 12, color: "#e2e8f0", overflowX: "auto" }}>
+                {JSON.stringify(triageResult, null, 2)}
+              </pre>
+            </div>
+          )}
+
+          {searchHits.length > 0 && (
+            <div
+              style={{
+                background: "#0f172a",
+                border: "1px solid #1e293b",
+                borderRadius: 12,
+                padding: 16,
+              }}
+            >
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#94a3b8", textTransform: "uppercase", marginBottom: 10 }}>
+                3. Semantic Matches ({searchHits.length})
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {searchHits.map((hit) => (
+                  <div
+                    key={hit.chunk_id}
+                    style={{
+                      padding: "10px 12px",
+                      borderRadius: 8,
+                      background: "#020617",
+                      border: "1px solid #1e293b",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                      <span style={{ fontSize: 12, fontWeight: 700, color: "#38bdf8" }}>Task #{hit.task_id}</span>
+                      <span style={{ fontSize: 11, color: "#64748b" }}>
+                        {typeof hit.distance === "number" ? hit.distance.toFixed(3) : hit.distance}
+                      </span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: 13, color: "#cbd5e1" }}>{hit.chunk_text}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

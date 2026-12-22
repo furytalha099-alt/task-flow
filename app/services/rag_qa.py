@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-QA_MODEL = os.getenv("GEMINI_QA_MODEL", "gemini-3.8-flash")
+QA_MODEL = os.getenv("GEMINI_QA_MODEL", "gemini-3.5-flash-lite")
 GROQ_QA_MODEL = os.getenv("GROQ_QA_MODEL", "openai/gpt-oss-120b")
 NO_RESULTS_MESSAGE = "No relevant tasks found"
 
