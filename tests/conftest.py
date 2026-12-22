@@ -15,6 +15,15 @@ os.environ["SMTP_USER"] = ""
 os.environ["SMTP_PASSWORD"] = ""
 
 import pytest
+from app.services import rag_retrieval
+
+
+@pytest.fixture(autouse=True)
+def _stub_rag_embeddings(monkeypatch):
+    def _fake_embed_texts(texts, task_type="RETRIEVAL_DOCUMENT"):
+        return [[0.0] * 768 for _ in texts]
+
+    monkeypatch.setattr(rag_retrieval, "embed_texts", _fake_embed_texts)
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker

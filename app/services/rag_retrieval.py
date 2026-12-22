@@ -1,6 +1,9 @@
 import hashlib
+import logging
 import math
 import os
+
+logger = logging.getLogger(__name__)
 from google import genai
 from google.genai import types
 from sqlalchemy import select
@@ -95,7 +98,16 @@ def sync_task_chunks(db: Session, company_id: int, task: Task) -> int:
     if os.getenv("ENVIRONMENT", "").lower() == "test":
         vectors = [[0.0] * EMBEDDING_DIM for _ in pieces]
     else:
-        vectors = embed_texts(pieces, task_type="RETRIEVAL_DOCUMENT")
+        try:
+            vectors = embed_texts(pieces, task_type="RETRIEVAL_DOCUMENT")
+        except Exception as exc:
+            logger.warning(
+                "RAG chunk embedding failed for task %s (company %s): %s",
+                task.id,
+                company_id,
+                exc,
+            )
+            return 0
 
     for idx, (piece, vec) in enumerate(zip(pieces, vectors)):
         db.add(
