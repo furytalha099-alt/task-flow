@@ -47,6 +47,8 @@ export interface SyncTaskChunksRequest {
 export interface TriageRequest {
   title: string;
   description?: string;
+  goal?: string;
+  company_id?: number;
   project_id?: number | null;
 }
 

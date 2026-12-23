@@ -53,19 +53,29 @@ def _get_gemini_client() -> genai.Client:
     return genai.Client(api_key=api_key)
 
 
+import time
+
 def embed_texts(texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT") -> list[list[float]]:
     if not texts:
         return []
     client = _get_gemini_client()
-    response = client.models.embed_content(
-        model=EMBEDDING_MODEL,
-        contents=texts,
-        config=types.EmbedContentConfig(
-            task_type=task_type,
-            output_dimensionality=EMBEDDING_DIM,
-        ),
-    )
-    return [_normalize(list(item.values)) for item in response.embeddings]
+    last_exc = None
+    for attempt in range(3):
+        try:
+            response = client.models.embed_content(
+                model=EMBEDDING_MODEL,
+                contents=texts,
+                config=types.EmbedContentConfig(
+                    task_type=task_type,
+                    output_dimensionality=EMBEDDING_DIM,
+                ),
+            )
+            return [_normalize(list(item.values)) for item in response.embeddings]
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+    raise last_exc
 
 
 def sync_task_chunks(db: Session, company_id: int, task: Task) -> int:

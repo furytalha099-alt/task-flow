@@ -72,8 +72,9 @@ def answer_workspace_question(
     company_id: int,
     question: str,
     limit: int = 5,
-    max_distance: float = 0.65,
+    max_distance: float = 0.85,
 ) -> RAGAnswerResponse:
+    # Strictly scoped to the authenticated user's company_id
     chunks = search_task_chunks(
         db=db,
         company_id=company_id,
@@ -82,8 +83,46 @@ def answer_workspace_question(
         max_distance=max_distance,
     )
     if not chunks:
-        return RAGAnswerResponse(found=False, answer=NO_RESULTS_MESSAGE, citations=[])
+        chunks = search_task_chunks(
+            db=db,
+            company_id=company_id,
+            query=question,
+            limit=limit,
+            max_distance=2.0,
+        )
 
+    client = _get_gemini_client()
+
+    # Case 1: No tasks found for this user's company -> answer generally (no company data leaked)
+    if not chunks:
+        general_prompt = (
+            "You are TaskFlow's helpful assistant. "
+            "No matching tasks were found in the user's workspace. "
+            "Answer the user's question directly and helpfully using general knowledge "
+            "(for example, break down how to solve a task step by step). "
+            "Do NOT invent any company tasks, statuses, assignees, deadlines, or internal data. "
+            "Do NOT reference other companies or hidden workspace information. "
+            "If the user is asking specifically for their own task status/list, clearly state "
+            "that no matching tasks were found in their workspace.\n\n"
+            f"QUESTION:\n{question.strip()}"
+        )
+        try:
+            response = client.models.generate_content(
+                model=QA_MODEL,
+                contents=general_prompt,
+                config=types.GenerateContentConfig(temperature=0.3),
+            )
+            answer_text = (response.text or "").strip()
+        except genai_errors.APIError:
+            answer_text = _generate_with_groq(general_prompt)
+
+        return RAGAnswerResponse(
+            found=False,
+            answer=answer_text or NO_RESULTS_MESSAGE,
+            citations=[],
+        )
+
+    # Case 2: Retrieved chunks exist for this user's company ONLY
     allowed_task_ids = {item["task_id"] for item in chunks}
     context_blocks = [
         f"[task_id={item['task_id']}, chunk={item['chunk_index']}, distance={item['distance']}]\n{item['chunk_text']}"
@@ -93,20 +132,25 @@ def answer_workspace_question(
 
     prompt = (
         "You are TaskFlow's grounded workspace assistant. "
-        "Answer the user's question using ONLY the retrieved task context below. "
-        "Do not invent tasks, statuses, assignees, or deadlines. "
-        f"If the context does not answer the question, set found=false and answer='{NO_RESULTS_MESSAGE}'.\n\n"
+        "You have access ONLY to the retrieved task context for the current user's company below. "
+        "Never reveal, guess, or invent data from other companies or unretrieved tasks.\n\n"
+        "Rules:\n"
+        "- If the question is about specific workspace tasks and the context answers it, "
+        "answer using the retrieved context, set found=true, and include exact citations with task_id and quote.\n"
+        "- If the question asks how to solve a task or is a general question, give a clear, "
+        "step-by-step response using general knowledge, tying in the user's retrieved tasks only when relevant.\n"
+        "- If the user asks about a specific task that is NOT in the context, do not invent it; "
+        "set found=false and clearly state that no matching task was found in their workspace.\n\n"
         f"RETRIEVED CONTEXT:\n{context_text}\n\n"
         f"QUESTION:\n{question.strip()}"
     )
 
-    client = _get_gemini_client()
     try:
         response = client.models.generate_content(
             model=QA_MODEL,
             contents=prompt,
             config=types.GenerateContentConfig(
-                temperature=0.1,
+                temperature=0.2,
                 response_mime_type="application/json",
                 response_json_schema=RAGAnswerResponse.model_json_schema(),
             ),
@@ -121,11 +165,13 @@ def answer_workspace_question(
         c for c in parsed.citations if c.task_id in allowed_task_ids
     ]
 
-    if not parsed.found or not verified_citations:
+    answer_text = parsed.answer.strip()
+    if not answer_text:
         return RAGAnswerResponse(found=False, answer=NO_RESULTS_MESSAGE, citations=[])
 
+    # Keep citations strictly verified to this company's retrieved tasks
     return RAGAnswerResponse(
-        found=True,
-        answer=parsed.answer.strip(),
-        citations=verified_citations,
+        found=bool(parsed.found and verified_citations),
+        answer=answer_text,
+        citations=verified_citations if verified_citations else [],
     )

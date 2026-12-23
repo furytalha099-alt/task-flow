@@ -54,10 +54,14 @@ export function AITab({ companyId, projectId = null }: AITabProps) {
       project_id: projectId,
       limit: 5,
     });
-    const triagePromise = aiApi.triage({
-      title: text,
-      project_id: projectId,
-    });
+    const triagePromise = companyId
+      ? aiApi.triage({
+          title: text,
+          goal: text,
+          company_id: companyId,
+          project_id: projectId,
+        })
+      : Promise.resolve(null);
     const syncPromise = shouldSync
       ? aiApi.syncTaskChunks({ company_id: companyId!, task_id: parsedTaskId })
       : Promise.resolve(null);
