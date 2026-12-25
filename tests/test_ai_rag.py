@@ -119,18 +119,6 @@ def test_sync_search_and_cross_tenant_isolation(client, db_session):
 def test_rag_ask_empty_and_grounded_fallback(client, db_session, monkeypatch):
     ids = _seed_two_tenants(db_session)
 
-    empty_res = client.post(
-        "/ai/rag/ask",
-        json={"company_id": ids["c1_id"], "question": "What is due?"},
-    )
-    assert empty_res.status_code == 200
-    assert empty_res.json()["found"] is False
-
-    client.post(
-        "/ai/rag/sync-task",
-        json={"company_id": ids["c1_id"], "task_id": ids["t1_id"]},
-    )
-
     class FakeAPIError(Exception):
         pass
 
@@ -151,6 +139,18 @@ def test_rag_ask_empty_and_grounded_fallback(client, db_session, monkeypatch):
             '{"found": true, "answer": "Fix RAG auth is queued.", '
             f'"citations": [{{"task_id": {ids["t1_id"]}, "quote": "Fix RAG auth"}}]}}'
         ),
+    )
+
+    empty_res = client.post(
+        "/ai/rag/ask",
+        json={"company_id": ids["c1_id"], "question": "What is due?"},
+    )
+    assert empty_res.status_code == 200
+    assert empty_res.json()["found"] is False
+
+    client.post(
+        "/ai/rag/sync-task",
+        json={"company_id": ids["c1_id"], "task_id": ids["t1_id"]},
     )
 
     ask_res = client.post(
