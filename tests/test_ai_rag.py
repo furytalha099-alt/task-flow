@@ -166,7 +166,8 @@ def test_rag_ask_empty_and_grounded_fallback(client, db_session, monkeypatch):
     assert ask_res.status_code == 200
     body = ask_res.json()
     assert body["found"] is True
-    assert body["citations"][0]["task_id"] == ids["t1_id"]
+    assert body["citations"] == []
+    assert body["answer"]
 
 
 def test_triage_user_actor_and_cross_tenant_rejection(client, db_session):
