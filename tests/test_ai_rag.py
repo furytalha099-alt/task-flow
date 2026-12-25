@@ -132,14 +132,18 @@ def test_rag_ask_empty_and_grounded_fallback(client, db_session, monkeypatch):
             )
         ),
     )
-    monkeypatch.setattr(
-        rag_qa,
-        "_generate_with_groq",
-        lambda _prompt: (
+    groq_calls = {"count": 0}
+
+    def _fake_groq(_prompt: str) -> str:
+        groq_calls["count"] += 1
+        if groq_calls["count"] == 1:
+            return '{"found": false, "answer": "No matching tasks found.", "citations": []}'
+        return (
             '{"found": true, "answer": "Fix RAG auth is queued.", '
             f'"citations": [{{"task_id": {ids["t1_id"]}, "quote": "Fix RAG auth"}}]}}'
-        ),
-    )
+        )
+
+    monkeypatch.setattr(rag_qa, "_generate_with_groq", _fake_groq)
 
     empty_res = client.post(
         "/ai/rag/ask",
