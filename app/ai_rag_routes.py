@@ -23,6 +23,8 @@ class RAGQuestionRequest(BaseModel):
     question: str = Field(min_length=1, max_length=1500)
     limit: int = Field(default=5, ge=1, le=20)
     max_distance: float = Field(default=0.65, ge=0.0, le=2.0)
+    user_role: str = Field(default="member")
+    actor_user_id: int | None = Field(default=None, gt=0)
 
 
 class SyncTaskChunksRequest(BaseModel):
@@ -48,12 +50,33 @@ def rag_search(payload: SemanticSearchRequest, db: Session = Depends(get_db)) ->
 
 @router.post("/rag/ask", response_model=RAGAnswerResponse)
 def rag_ask(payload: RAGQuestionRequest, db: Session = Depends(get_db)) -> RAGAnswerResponse:
+    effective_role = payload.user_role
+    if payload.actor_user_id is not None:
+        actor = db.scalar(
+            select(User).where(
+                User.id == payload.actor_user_id,
+                User.company_id == payload.company_id,
+            )
+        )
+        if actor is None:
+            raise HTTPException(status_code=404, detail="User not found in this company.")
+        effective_role = getattr(actor, "role", None) or effective_role
+
+    print(
+        "RAG_ASK DEBUG:",
+        "company_id=", payload.company_id,
+        "actor_user_id=", payload.actor_user_id,
+        "payload_role=", payload.user_role,
+        "effective_role=", effective_role,
+    )
+
     return answer_workspace_question(
         db=db,
         company_id=payload.company_id,
         question=payload.question,
         limit=payload.limit,
         max_distance=payload.max_distance,
+        user_role=effective_role,
     )
 
 
