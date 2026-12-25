@@ -150,7 +150,9 @@ def test_rag_ask_empty_and_grounded_fallback(client, db_session, monkeypatch):
         json={"company_id": ids["c1_id"], "question": "What is due?"},
     )
     assert empty_res.status_code == 200
-    assert empty_res.json()["found"] is False
+    empty_body = empty_res.json()
+    assert empty_body["citations"] == []
+    assert empty_body["answer"]
 
     client.post(
         "/ai/rag/sync-task",
