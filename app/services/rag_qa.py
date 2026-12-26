@@ -1,14 +1,18 @@
+import json
+import os
 
+from dotenv import load_dotenv
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from groq import Groq
 from pydantic import BaseModel, Field
+from sqlalchemy import inspect
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+
+from app.models import Group, GroupMembership, Project, Task, User
 from app.services.rag_retrieval import search_task_chunks
-import json
-import os
-from dotenv import load_dotenv
 
 load_dotenv()
 
@@ -67,10 +71,6 @@ def _generate_with_groq(prompt: str) -> str:
     return content
 
 
-from sqlalchemy import inspect
-from app.models import Task, User
-
-
 def _make_admin_task_tools(db: Session, company_id: int, user_role: str):
     """Creates tenant-scoped read/write tools for Gemini function calling."""
     normalized_role = (user_role or "").strip().lower().replace("-", "_").replace(" ", "_")
@@ -119,32 +119,33 @@ def _make_admin_task_tools(db: Session, company_id: int, user_role: str):
             )
             users_by_id = {u.id: u for u in users}
 
+        projects_by_id = {p.id: p for p in db.query(Project).filter(Project.company_id == company_id).all()}
+        groups_by_id = {g.id: g for g in db.query(Group).filter(Group.company_id == company_id).all()}
+
         serialized_tasks = []
         for t in tasks:
-            assignee_id = next(
-                (
-                    getattr(t, col)
-                    for col in ("assignee_id", "assigned_to_id", "user_id")
-                    if col in task_cols and getattr(t, col) is not None
-                ),
-                None,
-            )
+            assignee_id = getattr(t, "assigned_to_id", None)
             assignee = users_by_id.get(assignee_id) if assignee_id is not None else None
             rel_assignee = getattr(t, "assignee", None)
             assignee_info = _user_summary(assignee or (rel_assignee if isinstance(rel_assignee, User) else None))
+            project = projects_by_id.get(t.project_id) if t.project_id is not None else None
+            group = groups_by_id.get(project.group_id) if project and project.group_id is not None else None
 
             serialized_tasks.append(
                 {
                     "id": t.id,
-                    "title": getattr(t, "title", None),
-                    "status": getattr(t, "status", None),
-                    "priority": getattr(t, "priority", None),
-                    "description": getattr(t, "description", None),
+                    "title": t.title,
+                    "status": t.status,
+                    "priority": t.priority,
+                    "description": t.description,
+                    "project_id": t.project_id,
+                    "project_name": project.name if project else None,
+                    "group_id": group.id if group else None,
+                    "group_name": group.name if group else None,
                     "assignee_id": assignee_id,
                     "assignee": assignee_info,
                 }
             )
-
         return {
             "ok": True,
             "count": len(serialized_tasks),
@@ -182,6 +183,48 @@ def _make_admin_task_tools(db: Session, company_id: int, user_role: str):
             "count": len(employees),
             "employees": employees,
         }
+    def list_company_groups() -> dict:
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required."}
+        groups = db.query(Group).filter(Group.company_id == company_id).order_by(Group.id.asc()).all()
+        memberships = db.query(GroupMembership).filter(GroupMembership.company_id == company_id).all()
+        users_by_id = {u.id: u for u in db.query(User).filter(User.company_id == company_id).all()}
+        projects = db.query(Project).filter(Project.company_id == company_id).all()
+        tasks = db.query(Task).filter(Task.company_id == company_id).all()
+
+        members_by_group = {}
+        for m in memberships:
+            if m.user_id in users_by_id:
+                members_by_group.setdefault(m.group_id, []).append(_user_summary(users_by_id[m.user_id]))
+
+        tasks_by_project = {}
+        for t in tasks:
+            if t.project_id is not None:
+                tasks_by_project.setdefault(t.project_id, []).append(
+                    {"id": t.id, "title": t.title, "status": t.status, "priority": t.priority, "assignee_id": t.assigned_to_id}
+                )
+
+        return {
+            "ok": True,
+            "groups": [
+                {
+                    "id": g.id,
+                    "name": g.name,
+                    "members": members_by_group.get(g.id, []),
+                    "tasks": [t for p in projects if p.group_id == g.id for t in tasks_by_project.get(p.id, [])],
+                }
+                for g in groups
+            ],
+        }
+
+    def list_company_projects() -> dict:
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required."}
+        projects = db.query(Project).filter(Project.company_id == company_id).order_by(Project.id.asc()).all()
+        return {
+            "ok": True,
+            "projects": [{"id": p.id, "name": p.name, "group_id": p.group_id} for p in projects],
+        }
 
     def update_company_task(
         task_id: int,
@@ -189,7 +232,9 @@ def _make_admin_task_tools(db: Session, company_id: int, user_role: str):
         description: str | None = None,
         status: str | None = None,
         priority: str | None = None,
-    ) -> dict:
+        assignee_id: int | None = None,
+        project_id: int | None = None,
+        ) -> dict:
         """Updates a task inside the caller's company. Admin role required."""
         if not is_admin:
             return {
@@ -222,27 +267,63 @@ def _make_admin_task_tools(db: Session, company_id: int, user_role: str):
             task.priority = priority.strip()
             updated_fields.append("priority")
 
+        if assignee_id is not None:
+            user = (
+                db.query(User)
+                .filter(
+                    User.id == assignee_id,
+                    User.company_id == company_id,
+                    User.is_active.is_(True),
+                )
+                .first()
+            )
+            if not user:
+                return {"ok": False, "error": f"Active user {assignee_id} not found in your company."}
+            task.assigned_to_id = user.id
+            updated_fields.append("assignee_id")
+
+        if project_id is not None:
+            project = (
+                db.query(Project)
+                .filter(Project.id == project_id, Project.company_id == company_id)
+                .first()
+            )
+            if not project:
+                return {"ok": False, "error": f"Project {project_id} not found in your company."}
+            task.project_id = project.id
+            updated_fields.append("project_id")
+
         if not updated_fields:
             return {"ok": False, "error": "No valid fields provided to update."}
 
-        db.commit()
-        db.refresh(task)
+        try:
+            db.commit()
+            db.refresh(task)
+        except SQLAlchemyError as exc:
+            db.rollback()
+            return {"ok": False, "error": f"Failed to update task: {exc}"}
 
         return {
             "ok": True,
             "task_id": task.id,
             "updated_fields": updated_fields,
-            "title": getattr(task, "title", None),
-            "status": getattr(task, "status", None),
-            "priority": getattr(task, "priority", None),
-            "description": getattr(task, "description", None),
+            "title": task.title,
+            "status": task.status,
+            "priority": task.priority,
+            "description": task.description,
+            "project_id": task.project_id,
+            "assigned_to_id": task.assigned_to_id,
         }
 
-    return (
-        [list_company_tasks, list_company_employees, update_company_task]
-        if is_admin
-        else [list_company_tasks]
-    )
+    tools = [list_company_tasks]
+    if is_admin:
+        tools.extend([
+            list_company_groups,
+            list_company_projects,
+            list_company_employees,
+            update_company_task,
+        ])
+    return tools
 
 
 def answer_workspace_question(
@@ -252,14 +333,14 @@ def answer_workspace_question(
     limit: int = 5,
     max_distance: float = 0.85,
     user_role: str = "member",
-) -> RAGAnswerResponse:
+    ) -> RAGAnswerResponse:
     # Strictly scoped to the authenticated user's company_id
     chunks = search_task_chunks(
-        db=db,
-        company_id=company_id,
-        query=question,
-        limit=limit,
-        max_distance=max_distance,
+    db=db,
+    company_id=company_id,
+    query=question,
+    limit=limit,
+    max_distance=max_distance,
     )
     if not chunks:
         chunks = search_task_chunks(
@@ -269,38 +350,38 @@ def answer_workspace_question(
             limit=limit,
             max_distance=2.0,
         )
-
     client = _get_gemini_client()
     admin_tools = _make_admin_task_tools(db, company_id, user_role)
 
     system_instruction = (
-        "You are TaskFlow's helpful AI assistant and coding collaborator. Follow these rules strictly:\n"
-        "1. CASUAL & GENERAL CHAT: Respond naturally to greetings ('hi', 'hello', 'what's up') and "
-        "general questions without mentioning databases or refusing unnecessarily.\n"
-        "2. STEP-BY-STEP HELP & TRIAGE: When a user asks how to do a task, build something, or triage "
-        "work step by step, guide them clearly like a developer pair-programming ('first do this, then do that'), "
-        "explaining what each step does and why.\n"
-        "3. DRAFTING DESCRIPTIONS: If an admin or user pastes a rough task statement and asks you to "
-        "polish/rewrite it or write a description they can assign to a task, write a clean, ready-to-paste "
-        "title and description.\n"
-        "4. WORKSPACE TASKS & ASSIGNMENTS: When asked about real tasks, status, task IDs, or who is assigned "
-        "to which task, call `list_company_tasks` to fetch the exact list for their company from the database. "
-        "Include each task's ID, title, status, priority, and assignee (or 'Unassigned').\n"
-        "5. COMPANY EMPLOYEES (ADMIN ONLY): When an admin asks for all employees, team members, names, "
-        "emails, or roles in their company, call `list_company_employees` and present the full roster clearly. "
-        "If a non-admin asks for the full employee roster, politely state that only admins can view it.\n"
-        "6. EDITING TASKS (ADMIN ONLY): Only when an admin explicitly asks to edit/update an existing task, "
-        "call `update_company_task` with the exact `task_id` and requested fields. Never invent task IDs, "
-        "and never claim a task was updated unless the tool returned ok=True.\n"
-        "7. STRICT SECURITY & ISOLATION: Never expose password hashes, tokens, or secrets, and never leak, "
-        "guess, or fabricate data from other companies. If asked for another company's data, refuse briefly "
-        "and clearly."
+    "You are TaskFlow's helpful AI assistant and coding collaborator. Follow these rules strictly:\n"
+    "1. CASUAL & GENERAL CHAT: Respond naturally to greetings ('hi', 'hello', 'what's up') and "
+    "general questions without mentioning databases or refusing unnecessarily.\n"
+    "2. STEP-BY-STEP HELP & TRIAGE: When a user asks how to do a task, build something, or triage "
+    "work step by step, guide them clearly like a developer pair-programming ('first do this, then do that'), "
+    "explaining what each step does and why.\n"
+    "3. DRAFTING DESCRIPTIONS: If an admin or user pastes a rough task statement and asks you to "
+    "polish/rewrite it or write a description they can assign to a task, write a clean, ready-to-paste "
+    "title and description.\n"
+    "4. WORKSPACE TASKS & ASSIGNMENTS: When asked about real tasks, status, task IDs, or who is assigned "
+    "to which task, call `list_company_tasks` to fetch the exact list for their company from the database. "
+    "Include each task's ID, title, status, priority, and assignee (or 'Unassigned').\n"
+    "5. COMPANY EMPLOYEES, GROUPS & PROJECTS (ADMIN ONLY): When an admin asks for employees, groups, "
+    "group members, tasks under a group, or projects, call `list_company_employees`, `list_company_groups`, "
+    "or `list_company_projects` as needed. Note that task-to-group comes through `project.group_id`. "
+    "If a non-admin asks for these, politely state that only admins can view them.\n"
+    "6. EDITING & REASSIGNING TASKS (ADMIN ONLY): Look up real IDs first using the list tools, then call "
+    "`update_company_task` with `task_id` and any requested fields (`title`, `description`, `status`, "
+    "`priority`, `assignee_id`, `project_id`). Never invent IDs or claim success unless `ok=True`.\n"
+    "7. STRICT SECURITY & ISOLATION: Never expose password hashes, tokens, or secrets, and never leak, "
+    "guess, or fabricate data from other companies. If asked for another company's data, refuse briefly "
+    "and clearly."
     )
 
     tool_config = types.GenerateContentConfig(
-        system_instruction=system_instruction,
-        tools=admin_tools,
-        temperature=0.3,
+    system_instruction=system_instruction,
+    tools=admin_tools,
+    temperature=0.3,
     )
 
     # Case 1: No chunks found -> still allow tools for full company task list / admin edits
@@ -329,14 +410,14 @@ def answer_workspace_question(
 
     # Case 2: Retrieved chunks exist for this user's company ONLY
     context_blocks = [
-        f"[task_id={item['task_id']}, chunk={item['chunk_index']}, distance={item['distance']}]\n{item['chunk_text']}"
-        for item in chunks
+    f"[task_id={item['task_id']}, chunk={item['chunk_index']}, distance={item['distance']}]\n{item['chunk_text']}"
+    for item in chunks
     ]
     context_text = "\n\n---\n\n".join(context_blocks)
 
     prompt = (
-        f"RETRIEVED CONTEXT (company_id={company_id} only):\n{context_text}\n\n"
-        f"QUESTION:\n{question.strip()}"
+    f"RETRIEVED CONTEXT (company_id={company_id} only):\n{context_text}\n\n"
+    f"QUESTION:\n{question.strip()}"
     )
 
     try:
