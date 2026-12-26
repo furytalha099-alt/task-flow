@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 
 from dotenv import load_dotenv
@@ -12,6 +13,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models import Group, GroupMembership, Project, Task, User
+
+logger = logging.getLogger(__name__)
 from app.services.rag_retrieval import search_task_chunks
 
 load_dotenv()
@@ -81,7 +84,16 @@ def _make_admin_task_tools(db: Session, company_id: int, user_role: str):
         "super_admin",
         "owner",
         "administrator",
+        "tenant_admin",
+        "workspace_admin",
     }
+    logger.info(
+        "rag_qa admin check: company_id=%s raw_role=%r normalized_role=%r is_admin=%s",
+        company_id,
+        user_role,
+        normalized_role,
+        is_admin,
+    )
 
     def _user_summary(u: User | None) -> dict | None:
         if not u:
@@ -352,8 +364,18 @@ def answer_workspace_question(
         )
     client = _get_gemini_client()
     admin_tools = _make_admin_task_tools(db, company_id, user_role)
+    can_edit_tasks = any(getattr(fn, "__name__", "") == "update_company_task" for fn in admin_tools)
+    role_status_line = (
+        f"Current caller: role={user_role!r}, company_id={company_id}, admin_write_tools_enabled={can_edit_tasks}. "
+        + (
+            "You HAVE permission to call update_company_task for this company; do NOT refuse for lack of admin rights."
+            if can_edit_tasks
+            else "You do NOT have admin write tools; refuse task edits/reassignments clearly."
+        )
+    )
 
     system_instruction = (
+        role_status_line + "\n"
     "You are TaskFlow's helpful AI assistant and coding collaborator. Follow these rules strictly:\n"
     "1. CASUAL & GENERAL CHAT: Respond naturally to greetings ('hi', 'hello', 'what's up') and "
     "general questions without mentioning databases or refusing unnecessarily.\n"
@@ -399,7 +421,8 @@ def answer_workspace_question(
                 config=tool_config,
             )
             answer_text = (response.text or "").strip()
-        except genai_errors.APIError:
+        except genai_errors.APIError as exc:
+            logger.warning("Gemini APIError in rag_qa (no chunks), falling back to Groq: %s", exc)
             answer_text = _generate_with_groq(general_prompt)
 
         return RAGAnswerResponse(
@@ -427,7 +450,8 @@ def answer_workspace_question(
             config=tool_config,
         )
         answer_text = (response.text or "").strip()
-    except genai_errors.APIError:
+    except genai_errors.APIError as exc:
+        logger.warning("Gemini APIError in rag_qa (with chunks), falling back to Groq: %s", exc)
         answer_text = _generate_with_groq(prompt)
 
     if not answer_text:

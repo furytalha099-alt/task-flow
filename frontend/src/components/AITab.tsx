@@ -5,6 +5,8 @@ import { ApiError } from "../api/client";
 interface AITabProps {
   companyId?: number;
   projectId?: number | null;
+  actorUserId?: number | null;
+  userRole?: string;
 }
 
 function formatError(err: unknown): string {
@@ -17,7 +19,12 @@ function formatError(err: unknown): string {
   return err instanceof Error ? err.message : "Unexpected AI error.";
 }
 
-export function AITab({ companyId, projectId = null }: AITabProps) {
+export function AITab({
+  companyId,
+  projectId = null,
+  actorUserId = null,
+  userRole = "member",
+}: AITabProps) {
   const [query, setQuery] = useState("");
   const [syncTaskId, setSyncTaskId] = useState("");
 
@@ -44,7 +51,9 @@ export function AITab({ companyId, projectId = null }: AITabProps) {
       question: text,
       company_id: companyId,
       project_id: projectId,
-    } as Parameters<typeof aiApi.askRag>[0]);
+      actor_user_id: actorUserId,
+      user_role: userRole,
+    });
     const syncPromise = shouldSync
       ? aiApi.syncTaskChunks({ company_id: companyId!, task_id: parsedTaskId })
       : Promise.resolve(null);

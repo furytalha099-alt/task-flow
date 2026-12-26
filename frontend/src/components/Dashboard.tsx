@@ -345,7 +345,14 @@ export default function Dashboard({
               {activeTab === 'groups' && <GroupsView groups={groups} projects={projects} tasks={tasks} users={users} userRole={userRole} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
               {activeTab === 'projects' && <ProjectsView projects={projects} groups={groups} tasks={tasks} userRole={userRole} currentUserId={currentUserId} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
 {activeTab === 'tasks' && <TasksView tasks={tasks} users={users} projects={projects} userRole={userRole} currentUserId={currentUserId} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
-              {activeTab === 'ai' && <AITab companyId={companyId} projectId={projects[0]?.id ?? null} />}
+              {activeTab === 'ai' && (
+                <AITab
+                  companyId={companyId}
+                  projectId={projects[0]?.id ?? null}
+                  actorUserId={currentUserId}
+                  userRole={userRole}
+                />
+              )}
               {activeTab === 'users' && <UsersView users={users} userRole={userRole} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
               {activeTab === 'settings' && <TenantSettings companyData={companyData} />}
               {activeTab === 'guide' && <UserGuide />}

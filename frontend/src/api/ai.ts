@@ -5,6 +5,9 @@ export interface RAGQuestionRequest {
   company_id?: number;
   project_id?: number | null;
   limit?: number;
+  max_distance?: number;
+  user_role?: string;
+  actor_user_id?: number | null;
 }
 
 export interface RAGCitation {
@@ -82,7 +85,10 @@ export const aiApi = {
   askRag: (payload: RAGQuestionRequest) =>
     apiRequest<RAGAnswerResponse>("/ai/rag/ask", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        user_role: "member",
+        ...payload,
+      }),
     }),
 
   searchRag: (payload: SemanticSearchRequest) =>

@@ -48,9 +48,65 @@ def rag_search(payload: SemanticSearchRequest, db: Session = Depends(get_db)) ->
     }
 
 
+ADMIN_ROLES = {
+    "admin",
+    "company_admin",
+    "org_admin",
+    "super_admin",
+    "owner",
+    "administrator",
+    "tenant_admin",
+    "workspace_admin",
+}
+
+
+def _normalize_role(value: object) -> str:
+    if hasattr(value, "value"):
+        value = value.value
+    return str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def _resolve_company_role(
+    db: Session,
+    user: User,
+    company_id: int,
+    fallback_role: str = "member",
+) -> tuple[str, bool]:
+    if getattr(user, "is_admin", False) or getattr(user, "is_superuser", False):
+        return "admin", True
+
+    try:
+        from app.models import CompanyMembership  # type: ignore
+
+        if hasattr(CompanyMembership, "role"):
+            membership_role = db.scalar(
+                select(CompanyMembership.role).where(
+                    CompanyMembership.user_id == user.id,
+                    CompanyMembership.company_id == company_id,
+                )
+            )
+            norm_mem = _normalize_role(membership_role)
+            if norm_mem in ADMIN_ROLES:
+                return norm_mem, True
+            if norm_mem:
+                return norm_mem, False
+    except ImportError:
+        pass
+
+    direct_role = _normalize_role(
+        getattr(user, "role", None) or getattr(user, "system_role", None)
+    )
+    if direct_role in ADMIN_ROLES:
+        return direct_role, True
+    if direct_role:
+        return direct_role, False
+
+    norm_fallback = _normalize_role(fallback_role) or "member"
+    return norm_fallback, norm_fallback in ADMIN_ROLES
+
+
 @router.post("/rag/ask", response_model=RAGAnswerResponse)
 def rag_ask(payload: RAGQuestionRequest, db: Session = Depends(get_db)) -> RAGAnswerResponse:
-    effective_role = payload.user_role
     if payload.actor_user_id is not None:
         actor = db.scalar(
             select(User).where(
@@ -60,7 +116,16 @@ def rag_ask(payload: RAGQuestionRequest, db: Session = Depends(get_db)) -> RAGAn
         )
         if actor is None:
             raise HTTPException(status_code=404, detail="User not found in this company.")
-        effective_role = getattr(actor, "role", None) or effective_role
+        effective_role, is_company_admin = _resolve_company_role(
+            db=db,
+            user=actor,
+            company_id=payload.company_id,
+            fallback_role=payload.user_role,
+        )
+    else:
+        norm_payload_role = _normalize_role(payload.user_role) or "member"
+        effective_role = norm_payload_role
+        is_company_admin = norm_payload_role in ADMIN_ROLES
 
     print(
         "RAG_ASK DEBUG:",
@@ -68,6 +133,7 @@ def rag_ask(payload: RAGQuestionRequest, db: Session = Depends(get_db)) -> RAGAn
         "actor_user_id=", payload.actor_user_id,
         "payload_role=", payload.user_role,
         "effective_role=", effective_role,
+        "is_company_admin=", is_company_admin,
     )
 
     return answer_workspace_question(
