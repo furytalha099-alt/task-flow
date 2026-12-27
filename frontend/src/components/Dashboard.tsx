@@ -231,6 +231,7 @@ export default function Dashboard({
             {activeTab === 'groups' && 'Department Groups & Unit Management'}
             {activeTab === 'projects' && 'Project Portfolios'}
             {activeTab === 'tasks' && 'Global Task Dispatcher'}
+            {activeTab === 'ai' && 'AI & RAG Assistant'}
             {activeTab === 'users' && 'Personnel & User Management'}
             {activeTab === 'settings' && 'Tenant Configuration'}
             {activeTab === 'guide' && 'TaskFlow OS User Guide'}
@@ -337,27 +338,25 @@ export default function Dashboard({
         )}
 
         <div style={{ flex: 1, padding: '32px', overflowY: 'auto' }}>
-          {loading ? (
-            <div style={{ color: '#64748b', fontSize: '14px', textAlign: 'center', marginTop: '60px' }}>Loading Neon database records...</div>
-          ) : (
-            <>
-              {activeTab === 'overview' && <CommandCenter groups={groups} projects={projects} tasks={tasks} users={users} />}
-              {activeTab === 'groups' && <GroupsView groups={groups} projects={projects} tasks={tasks} users={users} userRole={userRole} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
-              {activeTab === 'projects' && <ProjectsView projects={projects} groups={groups} tasks={tasks} userRole={userRole} currentUserId={currentUserId} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
-{activeTab === 'tasks' && <TasksView tasks={tasks} users={users} projects={projects} userRole={userRole} currentUserId={currentUserId} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
-              {activeTab === 'ai' && (
-                <AITab
-                  companyId={companyId}
-                  projectId={projects[0]?.id ?? null}
-                  actorUserId={currentUserId}
-                  userRole={userRole}
-                />
-              )}
-              {activeTab === 'users' && <UsersView users={users} userRole={userRole} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
-              {activeTab === 'settings' && <TenantSettings companyData={companyData} />}
-              {activeTab === 'guide' && <UserGuide />}
-            </>
+          {loading && (
+            <div style={{ color: '#64748b', fontSize: '14px', textAlign: 'center', marginBottom: '20px' }}>Loading Neon database records...</div>
           )}
+          {activeTab === 'overview' && <CommandCenter groups={groups} projects={projects} tasks={tasks} users={users} />}
+          {activeTab === 'groups' && <GroupsView groups={groups} projects={projects} tasks={tasks} users={users} userRole={userRole} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
+          {activeTab === 'projects' && <ProjectsView projects={projects} groups={groups} tasks={tasks} userRole={userRole} currentUserId={currentUserId} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
+          {activeTab === 'tasks' && <TasksView tasks={tasks} users={users} projects={projects} userRole={userRole} currentUserId={currentUserId} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
+          <div style={{ display: activeTab === 'ai' ? 'block' : 'none', height: '100%' }}>
+            <AITab
+              key={`${companyId ?? 'none'}-${currentUserId ?? 'anon'}`}
+              companyId={companyId}
+              projectId={projects[0]?.id ?? null}
+              actorUserId={currentUserId}
+              userRole={userRole}
+            />
+          </div>
+          {activeTab === 'users' && <UsersView users={users} userRole={userRole} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
+          {activeTab === 'settings' && <TenantSettings companyData={companyData} />}
+          {activeTab === 'guide' && <UserGuide />}
         </div>
       </main>
     </div>
