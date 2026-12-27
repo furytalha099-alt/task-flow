@@ -341,7 +341,15 @@ export default function Dashboard({
           {loading && (
             <div style={{ color: '#64748b', fontSize: '14px', textAlign: 'center', marginBottom: '20px' }}>Loading Neon database records...</div>
           )}
-          {activeTab === 'overview' && <CommandCenter groups={groups} projects={projects} tasks={tasks} users={users} />}
+          {activeTab === 'overview' && (
+            <CommandCenter
+              groups={groups}
+              projects={projects}
+              tasks={tasks}
+              users={users}
+              onNavigate={(tab) => setActiveTab(tab)}
+            />
+          )}
           {activeTab === 'groups' && <GroupsView groups={groups} projects={projects} tasks={tasks} users={users} userRole={userRole} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
           {activeTab === 'projects' && <ProjectsView projects={projects} groups={groups} tasks={tasks} userRole={userRole} currentUserId={currentUserId} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
           {activeTab === 'tasks' && <TasksView tasks={tasks} users={users} projects={projects} userRole={userRole} currentUserId={currentUserId} apiUrl={apiUrl} getCsrfToken={getCsrfToken} refreshData={loadWorkspaceData} setSuccessMsg={setSuccessMsg} />}
