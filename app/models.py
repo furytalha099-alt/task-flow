@@ -316,4 +316,66 @@ class TaskChunk(Base):
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
-    )    
+    )
+
+
+class AIChatMessage(Base):
+    __tablename__ = "ai_chat_messages"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id", "company_id"],
+            ["users.id", "users.company_id"],
+            name="fk_ai_chat_user_same_company",
+            ondelete="CASCADE",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    company_id: Mapped[int] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+        index=True,
+    )
+
+
+class AIUserMemory(Base):
+    __tablename__ = "ai_user_memories"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id", "company_id"],
+            ["users.id", "users.company_id"],
+            name="fk_ai_memory_user_same_company",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "company_id",
+            "user_id",
+            "memory_key",
+            name="uq_ai_memory_tenant_user_key",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    company_id: Mapped[int] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    memory_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    memory_value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )

@@ -327,13 +327,256 @@ def _make_admin_task_tools(db: Session, company_id: int, user_role: str):
             "assigned_to_id": task.assigned_to_id,
         }
 
+    def create_company_task(
+        title: str,
+        project_id: int,
+        description: str | None = None,
+        status: str = "todo",
+        priority: str = "medium",
+        assignee_id: int | None = None,
+    ) -> dict:
+        """Creates a task in the caller's company. Admin role required."""
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required to create tasks."}
+        if not title or not title.strip():
+            return {"ok": False, "error": "Task title is required."}
+        project = db.query(Project).filter(Project.id == project_id, Project.company_id == company_id).first()
+        if not project:
+            return {"ok": False, "error": f"Project {project_id} not found in your company."}
+        if assignee_id is not None:
+            user = db.query(User).filter(User.id == assignee_id, User.company_id == company_id, User.is_active.is_(True)).first()
+            if not user:
+                return {"ok": False, "error": f"Active user {assignee_id} not found in your company."}
+        task = Task(
+            company_id=company_id,
+            project_id=project.id,
+            title=title.strip(),
+            description=(description or "").strip() or None,
+            status=status.strip(),
+            priority=priority.strip(),
+            assigned_to_id=assignee_id,
+        )
+        try:
+            db.add(task)
+            db.commit()
+            db.refresh(task)
+        except SQLAlchemyError as exc:
+            db.rollback()
+            return {"ok": False, "error": f"Failed to create task: {exc}"}
+        return {"ok": True, "task_id": task.id, "title": task.title, "project_id": task.project_id}
+
+    def delete_company_task(task_id: int) -> dict:
+        """Deletes a task in the caller's company. Admin role required."""
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required to delete tasks."}
+        task = db.query(Task).filter(Task.id == task_id, Task.company_id == company_id).first()
+        if not task:
+            return {"ok": False, "error": f"Task {task_id} not found in your company."}
+        try:
+            db.delete(task)
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            return {"ok": False, "error": f"Failed to delete task: {exc}"}
+        return {"ok": True, "deleted_task_id": task_id}
+
+    def create_company_group(name: str, description: str | None = None) -> dict:
+        """Creates a department group in the caller's company. Admin role required."""
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required to create groups."}
+        if not name or not name.strip():
+            return {"ok": False, "error": "Group name is required."}
+        kwargs = {"company_id": company_id, "name": name.strip()}
+        if description is not None and hasattr(Group, "description"):
+            kwargs["description"] = description.strip()
+        group = Group(**kwargs)
+        try:
+            db.add(group)
+            db.commit()
+            db.refresh(group)
+        except SQLAlchemyError as exc:
+            db.rollback()
+            return {"ok": False, "error": f"Failed to create group: {exc}"}
+        return {"ok": True, "group_id": group.id, "name": group.name}
+
+    def update_company_group(group_id: int, name: str | None = None, description: str | None = None) -> dict:
+        """Renames or updates a group in the caller's company. Admin role required."""
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required to update groups."}
+        group = db.query(Group).filter(Group.id == group_id, Group.company_id == company_id).first()
+        if not group:
+            return {"ok": False, "error": f"Group {group_id} not found in your company."}
+        updated = []
+        if name is not None and name.strip():
+            group.name = name.strip()
+            updated.append("name")
+        if description is not None and hasattr(group, "description"):
+            group.description = description.strip()
+            updated.append("description")
+        if not updated:
+            return {"ok": False, "error": "No valid group fields provided."}
+        try:
+            db.commit()
+            db.refresh(group)
+        except SQLAlchemyError as exc:
+            db.rollback()
+            return {"ok": False, "error": f"Failed to update group: {exc}"}
+        return {"ok": True, "group_id": group.id, "name": group.name, "updated_fields": updated}
+
+    def delete_company_group(group_id: int) -> dict:
+        """Deletes a group in the caller's company. Admin role required."""
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required to delete groups."}
+        group = db.query(Group).filter(Group.id == group_id, Group.company_id == company_id).first()
+        if not group:
+            return {"ok": False, "error": f"Group {group_id} not found in your company."}
+        try:
+            db.delete(group)
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            return {"ok": False, "error": f"Failed to delete group: {exc}"}
+        return {"ok": True, "deleted_group_id": group_id}
+
+    def add_group_member(group_id: int, user_id: int) -> dict:
+        """Adds an active company user to a company group. Admin role required."""
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required to manage group members."}
+        group = db.query(Group).filter(Group.id == group_id, Group.company_id == company_id).first()
+        if not group:
+            return {"ok": False, "error": f"Group {group_id} not found in your company."}
+        user = db.query(User).filter(User.id == user_id, User.company_id == company_id, User.is_active.is_(True)).first()
+        if not user:
+            return {"ok": False, "error": f"Active user {user_id} not found in your company."}
+        existing = db.query(GroupMembership).filter(
+            GroupMembership.company_id == company_id,
+            GroupMembership.group_id == group_id,
+            GroupMembership.user_id == user_id,
+        ).first()
+        if existing:
+            return {"ok": True, "group_id": group_id, "user_id": user_id, "already_member": True}
+        membership = GroupMembership(company_id=company_id, group_id=group_id, user_id=user_id)
+        try:
+            db.add(membership)
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            return {"ok": False, "error": f"Failed to add member: {exc}"}
+        return {"ok": True, "group_id": group_id, "user_id": user_id}
+
+    def remove_group_member(group_id: int, user_id: int) -> dict:
+        """Removes a user from a company group. Admin role required."""
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required to manage group members."}
+        membership = db.query(GroupMembership).filter(
+            GroupMembership.company_id == company_id,
+            GroupMembership.group_id == group_id,
+            GroupMembership.user_id == user_id,
+        ).first()
+        if not membership:
+            return {"ok": False, "error": "Membership not found in your company."}
+        try:
+            db.delete(membership)
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            return {"ok": False, "error": f"Failed to remove member: {exc}"}
+        return {"ok": True, "group_id": group_id, "removed_user_id": user_id}
+
+    def create_company_project(
+        name: str,
+        group_id: int | None = None,
+        description: str | None = None,
+    ) -> dict:
+        """Creates a project in the caller's company. Admin role required."""
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required to create projects."}
+        if not name or not name.strip():
+            return {"ok": False, "error": "Project name is required."}
+        if group_id is not None:
+            group = db.query(Group).filter(Group.id == group_id, Group.company_id == company_id).first()
+            if not group:
+                return {"ok": False, "error": f"Group {group_id} not found in your company."}
+        kwargs = {"company_id": company_id, "name": name.strip(), "group_id": group_id}
+        if description is not None and hasattr(Project, "description"):
+            kwargs["description"] = description.strip()
+        project = Project(**kwargs)
+        try:
+            db.add(project)
+            db.commit()
+            db.refresh(project)
+        except SQLAlchemyError as exc:
+            db.rollback()
+            return {"ok": False, "error": f"Failed to create project: {exc}"}
+        return {"ok": True, "project_id": project.id, "name": project.name, "group_id": project.group_id}
+
+    def update_company_project(
+        project_id: int,
+        name: str | None = None,
+        description: str | None = None,
+        group_id: int | None = None,
+    ) -> dict:
+        """Updates a project in the caller's company. Admin role required."""
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required to update projects."}
+        project = db.query(Project).filter(Project.id == project_id, Project.company_id == company_id).first()
+        if not project:
+            return {"ok": False, "error": f"Project {project_id} not found in your company."}
+        updated = []
+        if name is not None and name.strip():
+            project.name = name.strip()
+            updated.append("name")
+        if description is not None and hasattr(project, "description"):
+            project.description = description.strip()
+            updated.append("description")
+        if group_id is not None:
+            group = db.query(Group).filter(Group.id == group_id, Group.company_id == company_id).first()
+            if not group:
+                return {"ok": False, "error": f"Group {group_id} not found in your company."}
+            project.group_id = group.id
+            updated.append("group_id")
+        if not updated:
+            return {"ok": False, "error": "No valid project fields provided."}
+        try:
+            db.commit()
+            db.refresh(project)
+        except SQLAlchemyError as exc:
+            db.rollback()
+            return {"ok": False, "error": f"Failed to update project: {exc}"}
+        return {"ok": True, "project_id": project.id, "name": project.name, "group_id": project.group_id, "updated_fields": updated}
+
+    def delete_company_project(project_id: int) -> dict:
+        """Deletes a project in the caller's company. Admin role required."""
+        if not is_admin:
+            return {"ok": False, "error": "Permission denied: admin role required to delete projects."}
+        project = db.query(Project).filter(Project.id == project_id, Project.company_id == company_id).first()
+        if not project:
+            return {"ok": False, "error": f"Project {project_id} not found in your company."}
+        try:
+            db.delete(project)
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            return {"ok": False, "error": f"Failed to delete project: {exc}"}
+        return {"ok": True, "deleted_project_id": project_id}
+
     tools = [list_company_tasks]
     if is_admin:
         tools.extend([
             list_company_groups,
             list_company_projects,
             list_company_employees,
+            create_company_task,
             update_company_task,
+            delete_company_task,
+            create_company_group,
+            update_company_group,
+            delete_company_group,
+            add_group_member,
+            remove_group_member,
+            create_company_project,
+            update_company_project,
+            delete_company_project,
         ])
     return tools
 
@@ -345,6 +588,8 @@ def answer_workspace_question(
     limit: int = 5,
     max_distance: float = 0.85,
     user_role: str = "member",
+    history: list[dict[str, str]] | None = None,
+    memories: list[str] | None = None,
     ) -> RAGAnswerResponse:
     # Strictly scoped to the authenticated user's company_id
     chunks = search_task_chunks(
@@ -392,12 +637,19 @@ def answer_workspace_question(
     "group members, tasks under a group, or projects, call `list_company_employees`, `list_company_groups`, "
     "or `list_company_projects` as needed. Note that task-to-group comes through `project.group_id`. "
     "If a non-admin asks for these, politely state that only admins can view them.\n"
-    "6. EDITING & REASSIGNING TASKS (ADMIN ONLY): Look up real IDs first using the list tools, then call "
-    "`update_company_task` with `task_id` and any requested fields (`title`, `description`, `status`, "
-    "`priority`, `assignee_id`, `project_id`). Never invent IDs or claim success unless `ok=True`.\n"
+    "6. FULL WORKSPACE MUTATIONS (ADMIN ONLY): Look up real IDs first using the list tools, then call "
+    "`create_company_task`, `update_company_task`, `delete_company_task`, `create_company_group`, "
+    "`update_company_group`, `delete_company_group`, `add_group_member`, `remove_group_member`, "
+    "`create_company_project`, `update_company_project`, or `delete_company_project` as requested. "
+    "Never invent IDs or claim success unless `ok=True`. For non-admins, refuse workspace mutations clearly.\n"
     "7. STRICT SECURITY & ISOLATION: Never expose password hashes, tokens, or secrets, and never leak, "
     "guess, or fabricate data from other companies. If asked for another company's data, refuse briefly "
-    "and clearly."
+    "and clearly.\n"
+    "8. MEMORY & HISTORY: Treat SAVED USER MEMORIES and RECENT CONVERSATION HISTORY in the prompt "
+    "as authoritative backend-persisted data for this authenticated user and company. Answer directly "
+    "from them (including user name, codename, and notes) instead of claiming you cannot store or "
+    "recall past chat history across sessions. Never invent task IDs or numbers (like #19 or #21) "
+    "unless they appear in tool output or retrieved context."
     )
 
     tool_config = types.GenerateContentConfig(
@@ -406,10 +658,28 @@ def answer_workspace_question(
     temperature=0.3,
     )
 
+    memory_lines = [f"- {m.strip()}" for m in (memories or []) if m and m.strip()]
+    memory_block = "\n".join(memory_lines[:30])
+
+    history_lines = []
+    for turn in (history or [])[-12:]:
+        role = "User" if turn.get("role") == "user" else "Assistant"
+        history_lines.append(f"{role}: {turn.get('content', '')}")
+    history_block = "\n".join(history_lines)
+
+    prefix_blocks = ""
+    if memory_block:
+        prefix_blocks += f"SAVED USER MEMORIES (same user & company only, persist across logouts):\n{memory_block}\n\n"
+    if history_block:
+        prefix_blocks += f"RECENT CONVERSATION HISTORY (same user & company only):\n{history_block}\n\n"
+
     # Case 1: No chunks found -> still allow tools for full company task list / admin edits
     if not chunks:
         general_prompt = (
-            "No matching vector chunks were found in the user's workspace.\n"
+            prefix_blocks
+            + "No matching vector chunks were found in the user's workspace.\n"
+            "If the user asks who they are, their codename, or prior notes, check SAVED USER MEMORIES "
+            "and RECENT CONVERSATION HISTORY above first.\n"
             "If the user asks for all tasks, task IDs, or to edit a task, use your tools.\n"
             "If they ask a greeting, how-to, triage, or description draft, answer directly.\n\n"
             f"QUESTION:\n{question.strip()}"
@@ -439,8 +709,9 @@ def answer_workspace_question(
     context_text = "\n\n---\n\n".join(context_blocks)
 
     prompt = (
-    f"RETRIEVED CONTEXT (company_id={company_id} only):\n{context_text}\n\n"
-    f"QUESTION:\n{question.strip()}"
+        prefix_blocks
+        + f"RETRIEVED CONTEXT (company_id={company_id} only):\n{context_text}\n\n"
+        + f"QUESTION:\n{question.strip()}"
     )
 
     try:

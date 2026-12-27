@@ -3,7 +3,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import Task, User
+import hashlib
+import re
+from app.models import AIChatMessage, AIUserMemory, Task, User
 from app.services.langgraph_triage import TriageResult, run_triage_workflow
 from app.services.rag_qa import RAGAnswerResponse, answer_workspace_question
 from app.services.rag_retrieval import search_task_chunks, sync_task_chunks
@@ -107,10 +109,42 @@ def _resolve_company_role(
 
 @router.post("/rag/ask", response_model=RAGAnswerResponse)
 def rag_ask(payload: RAGQuestionRequest, db: Session = Depends(get_db)) -> RAGAnswerResponse:
-    if payload.actor_user_id is not None:
+    resolved_user_id = payload.actor_user_id
+    if resolved_user_id is None and _normalize_role(payload.user_role) in ADMIN_ROLES:
+        from sqlalchemy import func
+        from app.models import Company, UserRole
+
+        company = db.scalar(select(Company).where(Company.id == payload.company_id))
+        if company is not None and company.admin_email:
+            admin_user = db.scalar(
+                select(User).where(
+                    User.company_id == payload.company_id,
+                    func.lower(User.email) == company.admin_email.strip().lower(),
+                )
+            )
+            if admin_user is None:
+                # Reuse if email already exists globally, otherwise create an admin profile row
+                admin_user = db.scalar(
+                    select(User).where(
+                        func.lower(User.email) == company.admin_email.strip().lower()
+                    )
+                )
+                if admin_user is None:
+                    admin_user = User(
+                        email=company.admin_email.strip().lower(),
+                        hashed_password=company.admin_hashed_password,
+                        role=UserRole.admin.value,
+                        is_active=True,
+                        company_id=payload.company_id,
+                    )
+                    db.add(admin_user)
+                    db.flush()
+            resolved_user_id = admin_user.id
+
+    if resolved_user_id is not None:
         actor = db.scalar(
             select(User).where(
-                User.id == payload.actor_user_id,
+                User.id == resolved_user_id,
                 User.company_id == payload.company_id,
             )
         )
@@ -131,19 +165,207 @@ def rag_ask(payload: RAGQuestionRequest, db: Session = Depends(get_db)) -> RAGAn
         "RAG_ASK DEBUG:",
         "company_id=", payload.company_id,
         "actor_user_id=", payload.actor_user_id,
+        "resolved_user_id=", resolved_user_id,
         "payload_role=", payload.user_role,
         "effective_role=", effective_role,
         "is_company_admin=", is_company_admin,
     )
 
-    return answer_workspace_question(
+    recent_rows = []
+    if resolved_user_id is not None:
+        recent_rows = (
+            db.execute(
+                select(AIChatMessage)
+                .where(
+                    AIChatMessage.company_id == payload.company_id,
+                    AIChatMessage.user_id == resolved_user_id,
+                )
+                .order_by(AIChatMessage.created_at.desc(), AIChatMessage.id.desc())
+                .limit(12)
+            )
+            .scalars()
+            .all()
+        )
+        recent_rows.reverse()
+
+    history_turns = [{"role": r.role, "content": r.content} for r in recent_rows]
+
+    memory_rows = []
+    if resolved_user_id is not None:
+        memory_rows = (
+            db.execute(
+                select(AIUserMemory)
+                .where(
+                    AIUserMemory.company_id == payload.company_id,
+                    AIUserMemory.user_id == resolved_user_id,
+                )
+                .order_by(AIUserMemory.updated_at.desc(), AIUserMemory.id.desc())
+                .limit(30)
+            )
+            .scalars()
+            .all()
+        )
+    saved_memories = [f"{m.memory_key}: {m.memory_value}" for m in memory_rows]
+    response = answer_workspace_question(
         db=db,
         company_id=payload.company_id,
         question=payload.question,
         limit=payload.limit,
         max_distance=payload.max_distance,
         user_role=effective_role,
+        history=history_turns,
+        memories=saved_memories,
     )
+
+    if resolved_user_id is not None:
+        q_clean = payload.question.strip()
+        db.add(
+            AIChatMessage(
+                company_id=payload.company_id,
+                user_id=resolved_user_id,
+                role="user",
+                content=q_clean,
+            )
+        )
+        db.add(
+            AIChatMessage(
+                company_id=payload.company_id,
+                user_id=resolved_user_id,
+                role="assistant",
+                content=response.answer,
+            )
+        )
+
+        # Save identity ("I'm Talha" / "My name is Talha") across logouts
+        id_match = re.search(
+            r"(?:^|\b)(?:i am|i'm|my name is)\s+([a-zA-Z0-9_-]{2,40})",
+            q_clean,
+            re.IGNORECASE,
+        )
+        if id_match:
+            name_val = id_match.group(1).strip()
+            existing_name = db.scalar(
+                select(AIUserMemory).where(
+                    AIUserMemory.company_id == payload.company_id,
+                    AIUserMemory.user_id == resolved_user_id,
+                    AIUserMemory.memory_key == "identity_name",
+                )
+            )
+            if existing_name is None:
+                db.add(
+                    AIUserMemory(
+                        company_id=payload.company_id,
+                        user_id=resolved_user_id,
+                        memory_key="identity_name",
+                        memory_value=f"User name is {name_val}",
+                    )
+                )
+            else:
+                existing_name.memory_value = f"User name is {name_val}"
+
+        # Save explicit "remember ..." notes across logouts
+        match = re.search(
+            r"(?:^|\b)(?:remember(?:\s+(?:this|that))?[:\s]+)(.+)",
+            q_clean,
+            re.IGNORECASE,
+        )
+        if match:
+            fact = match.group(1).strip()
+            if fact:
+                key = "note_" + hashlib.sha256(fact.lower().encode("utf-8")).hexdigest()[:16]
+                existing = db.scalar(
+                    select(AIUserMemory).where(
+                        AIUserMemory.company_id == payload.company_id,
+                        AIUserMemory.user_id == resolved_user_id,
+                        AIUserMemory.memory_key == key,
+                    )
+                )
+                if existing is None:
+                    db.add(
+                        AIUserMemory(
+                            company_id=payload.company_id,
+                            user_id=resolved_user_id,
+                            memory_key=key,
+                            memory_value=fact,
+                        )
+                    )
+                else:
+                    existing.memory_value = fact
+
+        try:
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            print("RAG_PERSIST_ERR:", repr(exc))
+            raise
+
+    return response
+
+
+@router.get("/rag/history")
+def rag_history(
+    company_id: int,
+    actor_user_id: int,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+) -> dict:
+    user = db.scalar(
+        select(User).where(User.id == actor_user_id, User.company_id == company_id)
+    )
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found in this company.")
+
+    rows = (
+        db.execute(
+            select(AIChatMessage)
+            .where(
+                AIChatMessage.company_id == company_id,
+                AIChatMessage.user_id == actor_user_id,
+            )
+            .order_by(AIChatMessage.created_at.desc(), AIChatMessage.id.desc())
+            .limit(max(1, min(limit, 200)))
+        )
+        .scalars()
+        .all()
+    )
+    rows.reverse()
+    return {
+        "company_id": company_id,
+        "user_id": actor_user_id,
+        "messages": [
+            {
+                "id": r.id,
+                "role": r.role,
+                "content": r.content,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.delete("/rag/history")
+def clear_rag_history(
+    company_id: int,
+    actor_user_id: int,
+    db: Session = Depends(get_db),
+) -> dict:
+    user = db.scalar(
+        select(User).where(User.id == actor_user_id, User.company_id == company_id)
+    )
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found in this company.")
+
+    deleted = (
+        db.query(AIChatMessage)
+        .filter(
+            AIChatMessage.company_id == company_id,
+            AIChatMessage.user_id == actor_user_id,
+        )
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+    return {"ok": True, "deleted": deleted}
 
 
 @router.post("/rag/sync-task")
