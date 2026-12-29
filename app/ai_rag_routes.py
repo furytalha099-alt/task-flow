@@ -7,9 +7,13 @@ import hashlib
 import re
 from app.models import AIChatMessage, AIUserMemory, Task, User
 from app.services.langgraph_triage import TriageResult, run_triage_workflow
+from app.services.memory_consolidation import (
+    consolidate_old_messages,
+    extract_and_save_memories,
+    load_pinned_memories,
+)
 from app.services.rag_qa import RAGAnswerResponse, answer_workspace_question
 from app.services.rag_retrieval import search_task_chunks, sync_task_chunks
-
 router = APIRouter(prefix="/ai", tags=["ai-rag"])
 
 
@@ -192,7 +196,7 @@ def rag_ask(payload: RAGQuestionRequest, db: Session = Depends(get_db)) -> RAGAn
 
     memory_rows = []
     if resolved_user_id is not None:
-        memory_rows = (
+        all_memory_rows = (
             db.execute(
                 select(AIUserMemory)
                 .where(
@@ -200,11 +204,12 @@ def rag_ask(payload: RAGQuestionRequest, db: Session = Depends(get_db)) -> RAGAn
                     AIUserMemory.user_id == resolved_user_id,
                 )
                 .order_by(AIUserMemory.updated_at.desc(), AIUserMemory.id.desc())
-                .limit(30)
+                .limit(100)
             )
             .scalars()
             .all()
         )
+        memory_rows = load_pinned_memories(all_memory_rows, limit=30)
     saved_memories = [f"{m.memory_key}: {m.memory_value}" for m in memory_rows]
     response = answer_workspace_question(
         db=db,
@@ -236,61 +241,20 @@ def rag_ask(payload: RAGQuestionRequest, db: Session = Depends(get_db)) -> RAGAn
             )
         )
 
-        # Save identity ("I'm Talha" / "My name is Talha") across logouts
-        id_match = re.search(
-            r"(?:^|\b)(?:i am|i'm|my name is)\s+([a-zA-Z0-9_-]{2,40})",
-            q_clean,
-            re.IGNORECASE,
+        extract_and_save_memories(
+            db=db,
+            company_id=payload.company_id,
+            user_id=resolved_user_id,
+            text=q_clean,
         )
-        if id_match:
-            name_val = id_match.group(1).strip()
-            existing_name = db.scalar(
-                select(AIUserMemory).where(
-                    AIUserMemory.company_id == payload.company_id,
-                    AIUserMemory.user_id == resolved_user_id,
-                    AIUserMemory.memory_key == "identity_name",
-                )
-            )
-            if existing_name is None:
-                db.add(
-                    AIUserMemory(
-                        company_id=payload.company_id,
-                        user_id=resolved_user_id,
-                        memory_key="identity_name",
-                        memory_value=f"User name is {name_val}",
-                    )
-                )
-            else:
-                existing_name.memory_value = f"User name is {name_val}"
 
-        # Save explicit "remember ..." notes across logouts
-        match = re.search(
-            r"(?:^|\b)(?:remember(?:\s+(?:this|that))?[:\s]+)(.+)",
-            q_clean,
-            re.IGNORECASE,
+        # Flush new chat rows so consolidation can see the latest count
+        db.flush()
+        consolidate_old_messages(
+            db=db,
+            company_id=payload.company_id,
+            user_id=resolved_user_id,
         )
-        if match:
-            fact = match.group(1).strip()
-            if fact:
-                key = "note_" + hashlib.sha256(fact.lower().encode("utf-8")).hexdigest()[:16]
-                existing = db.scalar(
-                    select(AIUserMemory).where(
-                        AIUserMemory.company_id == payload.company_id,
-                        AIUserMemory.user_id == resolved_user_id,
-                        AIUserMemory.memory_key == key,
-                    )
-                )
-                if existing is None:
-                    db.add(
-                        AIUserMemory(
-                            company_id=payload.company_id,
-                            user_id=resolved_user_id,
-                            memory_key=key,
-                            memory_value=fact,
-                        )
-                    )
-                else:
-                    existing.memory_value = fact
 
         try:
             db.commit()
